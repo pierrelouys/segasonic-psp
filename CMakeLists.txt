@@ -68,16 +68,59 @@ if(IS_DIRECTORY ${SONIC_ROM})
 elseif(EXISTS ${SONIC_ROM})
 	set(SONIC_ROM_FILES ${SONIC_ROM})
 endif()
-if(PSP)    # (the PSP reads its own pack, tools/make_psp_pack.c: no ROM set, no first run)
+if(PSP)    # (the PSP reads four bundled files; graphics payloads use native GU texture layouts)
 	add_library(sonic_data STATIC runtime/src/game_data.c)
 else()
 	add_library(sonic_data STATIC runtime/src/game_data.c runtime/src/rom_set.c runtime/src/inflate.c
 		runtime/src/extract.c runtime/src/pack_layout.c)
 endif()
 target_include_directories(sonic_data PUBLIC runtime/include)
-if(SONIC_ROM_FILES AND Python3_FOUND)
-	file(GLOB_RECURSE SONIC_ASSET_FILES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/assets/*)
-	file(GLOB SONIC_FORMAT_TOOLS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/formats/*.py)
+if(PSP)
+	if(NOT SONIC_ROM_FILES OR NOT Python3_FOUND)
+		message(FATAL_ERROR "The PSP build needs a ROM set (SONIC_ROM) and Python 3 to create its assets/ folder")
+	endif()
+	find_program(SONIC_HOST_CC NAMES cc gcc clang)
+	if(NOT SONIC_HOST_CC)
+		message(FATAL_ERROR "A native host C compiler (cc, gcc or clang) is required to prepare PSP assets")
+	endif()
+	file(GLOB SONIC_PSP_Z80_TOOLS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/z80/*.py)
+	set(SONIC_PSP_WORK_DIR ${CMAKE_BINARY_DIR}/CMakeFiles/segasonic-psp-assets)
+	set(SONIC_PSP_RAW_DIR ${SONIC_PSP_WORK_DIR}/raw)
+	set(SONIC_PSP_ASSETS_DIR ${SONIC_BIN_DIR}/assets)
+	set(SONIC_PSP_HOST_TOOL ${SONIC_PSP_WORK_DIR}/make_psp_assets)
+	set(SONIC_PSP_STAMP ${SONIC_PSP_WORK_DIR}/assets.stamp)
+	set(SONIC_PSP_REGION_FILES
+		${SONIC_PSP_ASSETS_DIR}/program.bin
+		${SONIC_PSP_ASSETS_DIR}/tiles.bin
+		${SONIC_PSP_ASSETS_DIR}/sound.bin
+		${SONIC_PSP_ASSETS_DIR}/sprites.bin)
+	add_custom_command(OUTPUT ${SONIC_PSP_STAMP} ${SONIC_PSP_REGION_FILES}
+		COMMAND ${CMAKE_COMMAND} -E make_directory ${SONIC_PSP_WORK_DIR}
+		COMMAND ${CMAKE_COMMAND} -E rm -rf ${SONIC_PSP_RAW_DIR} ${SONIC_PSP_ASSETS_DIR}
+		COMMAND ${CMAKE_COMMAND} -E make_directory ${SONIC_PSP_RAW_DIR} ${SONIC_PSP_ASSETS_DIR}
+		COMMAND ${SONIC_HOST_CC} -std=c11 -O2 -DSEGASONIC_CONSOLE -ffunction-sections -fdata-sections
+			-I${CMAKE_SOURCE_DIR}/runtime/include -I${CMAKE_SOURCE_DIR}/src
+			-I${CMAKE_SOURCE_DIR}/src/sound -I${CMAKE_SOURCE_DIR}/console -Wl,--gc-sections
+			-o ${SONIC_PSP_HOST_TOOL} ${CMAKE_SOURCE_DIR}/tools/make_psp_assets.c
+			${CMAKE_SOURCE_DIR}/runtime/src/game_data.c ${CMAKE_SOURCE_DIR}/console/console.c
+		COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/make_psp_assets.py ${SONIC_ROM} ${SONIC_PSP_RAW_DIR}
+		COMMAND ${SONIC_PSP_HOST_TOOL} ${SONIC_PSP_RAW_DIR}
+		COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/pack_psp_native.py ${SONIC_PSP_RAW_DIR} ${SONIC_PSP_ASSETS_DIR}
+		COMMAND ${CMAKE_COMMAND} -E touch ${SONIC_PSP_STAMP}
+		DEPENDS ${SONIC_ROM_FILES} ${CMAKE_SOURCE_DIR}/tools/make_psp_assets.py
+			${CMAKE_SOURCE_DIR}/tools/pack_psp_native.py
+			${CMAKE_SOURCE_DIR}/tools/sonic_rom.py ${CMAKE_SOURCE_DIR}/tools/asset_formats.py
+			${CMAKE_SOURCE_DIR}/tools/data_formats.py ${CMAKE_SOURCE_DIR}/tools/disassemble.py
+			${CMAKE_SOURCE_DIR}/tools/make_psp_assets.c ${CMAKE_SOURCE_DIR}/extract_assets.py
+			${SONIC_PSP_Z80_TOOLS} ${CMAKE_SOURCE_DIR}/assets.json ${CMAKE_SOURCE_DIR}/sprite_sheets.txt
+			${CMAKE_SOURCE_DIR}/symbols.txt ${CMAKE_SOURCE_DIR}/sound_symbols.txt
+			${CMAKE_SOURCE_DIR}/runtime/src/game_data.c ${CMAKE_SOURCE_DIR}/runtime/include/game/data.h
+			${CMAKE_SOURCE_DIR}/console/console.c ${CMAKE_SOURCE_DIR}/console/console.h
+			${CMAKE_SOURCE_DIR}/src/game.h
+		COMMENT "Building four bundled PSP-native assets from the ROM set"
+		VERBATIM)
+	add_custom_target(sonic_psp_assets DEPENDS ${SONIC_PSP_STAMP} ${SONIC_PSP_REGION_FILES})
+elseif(SONIC_ROM_FILES AND Python3_FOUND)
 	set(SONIC_ASSETS_PACK ${SONIC_BIN_DIR}/segasonic.assets)
 	add_custom_command(OUTPUT ${SONIC_ASSETS_PACK}
 		COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/extract_assets.py ${SONIC_ROM}
@@ -177,9 +220,6 @@ if(SONIC_DECOMPILED)
 		add_executable(segasonic_console_headless ports/headless/main.c)
 		target_link_libraries(segasonic_console_headless PRIVATE sonic_game_console sonic_data)
 
-		# The PSP's pack, made from the assets pack on the player's computer (tools/make_psp_pack.c)
-		add_executable(make_psp_pack tools/make_psp_pack.c)
-		target_link_libraries(make_psp_pack PRIVATE sonic_game_console sonic_data)
 	endif()
 	if(MSVC)
 		target_compile_options(sonic_game_console PRIVATE /bigobj)

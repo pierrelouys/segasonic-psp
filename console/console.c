@@ -63,9 +63,11 @@ static bool sega_logo_shown;      /* the SEGA logo has been shown (once, at powe
 static bool title_music_started;  /* this title's music has been asked for */
 static bool menu_open;            /* the menu is over the title */
 static bool options_open;         /* OPTIONS is on screen (system mode 1) */
+static bool options_drawn;        /* current OPTIONS page already matches the text layer */
 static bool menu_after_title;     /* back from OPTIONS: the title opens its menu */
 static bool menu_opening;         /* its first frame */
 static int menu_choice;
+static int menu_drawn_choice = -1; /* the text-layer rows already drawn; -1 means the menu is not on screen */
 static int menu_travel;
 static int menu_wait;             /* frames before the cursor moves again */
 static bool quit_requested;
@@ -363,13 +365,27 @@ void blink_start_prompt(uint32_t credit_block, uint32_t prompt_texts, uint32_t *
 
 static void draw_menu(void)
 {
+	const int previous_choice = menu_drawn_choice;
 	int item;
 
-	for (item = 0; item < MENU_ITEMS; item++)
+	/* The title keeps running underneath this menu. Rewriting its text rows on every frame
+	   dirties text-map VRAM even though the labels and cursor have not changed; rows 24-25
+	   also share page 127 with video registers, so this used to flush every layer cache.
+	   Draw all rows once, then recolour only the old and new labels when the cursor moves. */
+	if (previous_choice < 0)
 	{
-		erase_line(MENU_ROW + (uint32_t)item);
-		write_centered(MENU_ROW + (uint32_t)item, menu_items[item], item == menu_choice ? MENU_CHOSEN : MENU_TEXT);
+		for (item = 0; item < MENU_ITEMS; item++)
+		{
+			erase_line(MENU_ROW + (uint32_t)item);
+			write_centered(MENU_ROW + (uint32_t)item, menu_items[item], item == menu_choice ? MENU_CHOSEN : MENU_TEXT);
+		}
 	}
+	else
+	{
+		write_centered(MENU_ROW + (uint32_t)previous_choice, menu_items[previous_choice], MENU_TEXT);
+		write_centered(MENU_ROW + (uint32_t)menu_choice, menu_items[menu_choice], MENU_CHOSEN);
+	}
+	menu_drawn_choice = menu_choice;
 }
 
 static void erase_menu(void)
@@ -378,6 +394,7 @@ static void erase_menu(void)
 
 	for (item = 0; item < MENU_ITEMS; item++)
 		erase_line(MENU_ROW + (uint32_t)item);
+	menu_drawn_choice = -1;
 }
 
 static void open_menu(void)
@@ -385,6 +402,7 @@ static void open_menu(void)
 	erase_line(PRESS_START_ROW);
 	menu_open = true;
 	menu_opening = true;
+	menu_drawn_choice = -1;
 	menu_choice = 0;
 	menu_travel = 0;
 }
@@ -473,7 +491,8 @@ static void run_menu(void)
 	menu_opening = false;
 	step = cursor_step(&menu_travel, &menu_wait, (int16_t)trackball_1_y, ACTION_UP, ACTION_DOWN);
 	menu_choice = (menu_choice + step + MENU_ITEMS) % MENU_ITEMS;
-	draw_menu();
+	if (menu_drawn_choice != menu_choice)
+		draw_menu();
 	if (opening || !picked())
 		return;    /* (the press that opened the menu picks nothing) */
 	switch (menu_choice)
@@ -643,6 +662,8 @@ static const int *page_options(int *count)
 	return video_open ? video_options : main_options;
 }
 
+/* Called only on page/selection/value changes: erase_line() followed by rewriting these rows
+   would dirty the PSP text-layer raster cache on every idle OPTIONS frame. */
 static void draw_options(void)
 {
 	char value[24];
@@ -675,6 +696,7 @@ static void erase_options(void)
 static void open_video(void)
 {
 	erase_options();
+	options_drawn = false;
 	video_open = true;
 	option_choice = 0;
 	option_wait = MENU_PAUSE;
@@ -685,6 +707,7 @@ static void close_video(void)
 	int line;
 
 	erase_options();
+	options_drawn = false;
 	video_open = false;
 	for (line = 0; line < MAIN_OPTIONS; line++)
 		if (main_options[line] == OPTION_VIDEO)
@@ -781,6 +804,7 @@ static void open_options(void)
 			song_choice = song;
 	menu_open = false;
 	options_open = true;
+	options_drawn = false;
 	video_open = false;
 	option_choice = 0;
 	option_travel = value_travel = 0;
@@ -821,6 +845,7 @@ static void close_options(void)
 
 	erase_options();
 	options_open = false;
+	options_drawn = false;
 	menu_after_title = true;
 	attract_step = 0u;
 	system_mode = MODE_TITLE;
@@ -866,6 +891,7 @@ static const char *const action_names[ACTIONS] = {
 };
 
 static bool controls_open;
+static bool controls_drawn;
 static int controls_choice;
 static int controls_player;            /* whose controls are shown (0-2) */
 static int start_prompt_frames[CONTROLS_PLAYERS];    /* a player's start prompt up: 2 frames from its drawing */
@@ -877,6 +903,8 @@ static uint32_t controls_row(int line)
 	return CONTROLS_FIRST_ROW + 2u * (uint32_t)line;
 }
 
+/* CONTROLS is static between cursor/player/key-capture changes; its caller caches that state so
+   these full-row clears do not invalidate the PSP text raster on every frame. */
 static void draw_controls(void)
 {
 	int line;
@@ -917,7 +945,9 @@ static void erase_controls(void)
 static void open_controls(void)
 {
 	erase_options();
+	options_drawn = false;
 	controls_open = true;
+	controls_drawn = false;
 	controls_choice = 0;
 	controls_waiting = -1;
 	option_wait = MENU_PAUSE;
@@ -927,6 +957,8 @@ static void close_controls(void)
 {
 	erase_controls();
 	controls_open = false;
+	controls_drawn = false;
+	options_drawn = false;
 	option_wait = MENU_PAUSE;
 }
 
@@ -939,17 +971,31 @@ static void run_controls(void)
 
 	if (controls_waiting >= 0)
 	{
-		draw_controls();    /* (the port is waiting for the key) */
+		if (!controls_drawn)
+		{
+			draw_controls();    /* (the port is waiting for the key) */
+			controls_drawn = true;
+		}
 		return;
 	}
-	step = cursor_step(&option_travel, &option_wait, (int16_t)trackball_1_y, ACTION_UP, ACTION_DOWN);
-	controls_choice = (controls_choice + step + CONTROLS_LINES) % CONTROLS_LINES;
-	if (controls_choice == CONTROLS_PLAYER)
 	{
-		step = cursor_step(&value_travel, &value_wait, (int16_t)trackball_1_x, ACTION_LEFT, ACTION_RIGHT);
-		controls_player = (controls_player + step + CONTROLS_PLAYERS) % CONTROLS_PLAYERS;
+		const int previous_choice = controls_choice;
+		const int previous_player = controls_player;
+		step = cursor_step(&option_travel, &option_wait, (int16_t)trackball_1_y, ACTION_UP, ACTION_DOWN);
+		controls_choice = (controls_choice + step + CONTROLS_LINES) % CONTROLS_LINES;
+		if (controls_choice == CONTROLS_PLAYER)
+		{
+			step = cursor_step(&value_travel, &value_wait, (int16_t)trackball_1_x, ACTION_LEFT, ACTION_RIGHT);
+			controls_player = (controls_player + step + CONTROLS_PLAYERS) % CONTROLS_PLAYERS;
+		}
+		if (previous_choice != controls_choice || previous_player != controls_player)
+			controls_drawn = false;
 	}
-	draw_controls();
+	if (!controls_drawn)
+	{
+		draw_controls();
+		controls_drawn = true;
+	}
 	if ((actions & ACTION_BIT(ACTION_BACK)) != 0u)
 	{
 		close_controls();
@@ -958,9 +1004,15 @@ static void run_controls(void)
 	if (!picked())
 		return;
 	if (controls_choice == CONTROLS_PLAYER)
+	{
 		controls_player = (controls_player + 1) % CONTROLS_PLAYERS;
+		controls_drawn = false;
+	}
 	else if (controls_choice <= ACTIONS)
+	{
 		controls_waiting = controls_choice - 1;
+		controls_drawn = false;
+	}
 	else if (controls_choice == CONTROLS_DEFAULTS)
 		controls_defaults_asked = true;
 	else
@@ -973,6 +1025,8 @@ static void run_controls(void)
 static void run_options(void)
 {
 	int count = 0, option, step = 0;
+	const int previous_choice = option_choice;
+	bool redraw;
 	const int *options = page_options(&count);
 
 	if (controls_open)
@@ -986,7 +1040,12 @@ static void run_options(void)
 	step = cursor_step(&value_travel, &value_wait, (int16_t)trackball_1_x, ACTION_LEFT, ACTION_RIGHT);
 	if (step != 0)
 		change_option(option, step);
-	draw_options();
+	redraw = !options_drawn || previous_choice != option_choice || step != 0;
+	if (redraw)
+	{
+		draw_options();
+		options_drawn = true;
+	}
 	if (!picked())
 		return;
 	if (option == OPTION_VIDEO)
@@ -1933,7 +1992,10 @@ void console_draw_frame(void)
 	hide_bitmap = stage_drawn() && bitmap_shows_pages();
 	if (hide_bitmap)
 		mem_write16(VIDEO_REGISTERS + 0x02u, (uint16_t)(layers_off | BITMAP_OFF));
-	s32_video_set_cells(own_words, own_marks);
+	/* Passing NULL when no side cells were filled lets the PSP reuse its exact
+	   previous layer raster. A non-NULL all-zero marks array would disable that
+	   cache every frame despite there being no console-owned cell overrides. */
+	s32_video_set_cells(filled_count ? own_words : NULL, filled_count ? own_marks : NULL);
 	s32_video_draw_frame();
 	if (hide_bitmap)
 		mem_write16(VIDEO_REGISTERS + 0x02u, layers_off);    /* (as the game left it) */
@@ -2087,6 +2149,8 @@ static uint32_t last_run_frames;      /* its whole time (0: no run to show) */
 static uint32_t run_splits[LEVELS];   /* its time at each level's end */
 static int run_level;
 static uint8_t times_blink;
+static bool times_drawn;
+static bool times_drawn_blink;
 
 /* frames as M'SS"HH (minutes as many digits as they take) */
 static void format_time(uint32_t frames, char *text)
@@ -2118,7 +2182,8 @@ static void draw_clock(void)
 	char text[24] = "TIME ";
 
 	format_time(clock_frames, text + 5);
-	erase_line(CLOCK_ROW);
+	/* The formatted clock only grows as minutes gain digits; centered output has a fixed right edge,
+	   so overwriting it leaves no stale trailing characters. Avoid clearing 40 cells every frame. */
 	write_centered(CLOCK_ROW, text, MENU_CHOSEN);
 }
 
@@ -2260,6 +2325,7 @@ static void open_times(void)
 	menu_open = false;
 	times_open = true;
 	times_blink = 0u;
+	times_drawn = false;
 	option_wait = MENU_PAUSE;
 	system_mode = MODE_OPTIONS;
 	system_mode_step = 0u;
@@ -2280,9 +2346,12 @@ static void draw_times(void)
 {
 	char text[24];
 	int level;
-	const bool blinking = new_record && (times_blink & TIMES_BLINK) != 0u;
+	bool blinking;
 
+	blinking = new_record && (times_blink & TIMES_BLINK) != 0u;
 	times_blink++;
+	if (times_drawn && times_drawn_blink == blinking)
+		return; /* (the table is static; only the new-record blink can change it) */
 	write_centered(TIMES_TITLE_ROW, shown_whole ? "BEST RUN" : "BEST TIMES", MENU_CHOSEN);
 	write_text(TIMES_TIME_COLUMN, TIMES_HEADER_ROW, "BEST", MENU_CHOSEN);
 	if (last_run_frames != 0u)
@@ -2320,6 +2389,8 @@ static void draw_times(void)
 	}
 	if (new_record && last_run_frames != 0u)
 		write_centered(TIMES_RECORD_ROW, "NEW RECORD", MENU_CHOSEN);
+	times_drawn = true;
+	times_drawn_blink = blinking;
 }
 
 static void close_times(void)
@@ -2329,6 +2400,7 @@ static void close_times(void)
 	for (row = TIMES_TITLE_ROW; row <= TIMES_RECORD_ROW; row++)
 		erase_line(row);
 	times_open = false;
+	times_drawn = false;
 	last_run_frames = 0u;
 	new_record = false;
 	menu_after_title = true;
@@ -2978,6 +3050,7 @@ int console_controls_waiting(void)
 void console_controls_bound(void)
 {
 	controls_waiting = -1;
+	controls_drawn = false;
 }
 
 bool console_controls_defaults(void)

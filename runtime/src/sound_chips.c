@@ -26,6 +26,9 @@
 
 int s32_fm_half_rate;
 
+/* Exposed to z80_block so it can avoid a timer-check function call for ordinary blocks. */
+uint64_t sound_chips_next_timer = UINT64_MAX;
+
 #define FM_PERIOD           288u                                        /* board cycles a YM3438 sample takes */
 #define PCM_NUMERATOR       ((uint64_t)384 * S32_CPU_CLOCK)             /* board cycles x S32_PCM_CLOCK a sample takes */
 #define STACK_START         0xFE00u                                     /* the Z80's stack, FE00-FEFF: not in the hash */
@@ -72,6 +75,7 @@ static void update_next_timer(void)
 	const uint64_t first = fm_next_timer(&sound.fm[0]);
 	const uint64_t second = fm_next_timer(&sound.fm[1]);
 	sound.next_timer = first < second ? first : second;
+	sound_chips_next_timer = sound.next_timer;
 }
 
 static uint64_t now(void)
@@ -195,8 +199,6 @@ void sound_chips_timers_due(uint64_t time)
 {
 	/* Most Z80 blocks arrive before either YM3438 timer expires. Cache the earliest deadline so
 	   the usual no-timer-due case is a single comparison. */
-	if (time < sound.next_timer)
-		return;
 	for (;;)
 	{
 		const uint64_t first = fm_next_timer(&sound.fm[0]);
@@ -207,6 +209,7 @@ void sound_chips_timers_due(uint64_t time)
 		if (deadline > time)
 		{
 			sound.next_timer = first < second ? first : second;
+	sound_chips_next_timer = sound.next_timer;
 			return;
 		}
 		fm_fire(host, deadline);
@@ -271,6 +274,14 @@ static void pcm_memory_write(int offset, uint8_t data)
 	s32_pcm_memory_write(&sound.pcm, offset, data);
 }
 
+static int pcm_memory_map_page(int offset, const uint8_t *source)
+{
+	/* Match pcm_memory_write(): samples due before the wave-memory mutation must
+	   be generated from the old page, not the newly mapped ROM page. */
+	pcm_catch_up(now());
+	return s32_pcm_memory_map_page(&sound.pcm, offset, source);
+}
+
 /* ---- frames ---- */
 
 static uint64_t hash_bytes(const void *data, size_t size, uint64_t hash)
@@ -327,7 +338,9 @@ uint64_t sound_board_state_hash(void)
 
 	hash = hash_bytes(s32_board.shared_ram, STACK_START - 0xE000u, hash);
 	hash = hash_bytes(s32_board.shared_ram + (STACK_END - 0xE000u), 0x10000u - STACK_END, hash);
-	return hash_bytes(s32_board.pcm_ram, sizeof(s32_board.pcm_ram), hash);
+	for (uint32_t page = 0; page < S32_PCM_PAGE_COUNT; page++)
+		hash = hash_bytes(sound.pcm.pages[page], S32_PCM_PAGE_SIZE, hash);
+	return hash;
 }
 
 const int32_t *sound_chips_frame_samples(int chip, size_t *count)
@@ -360,4 +373,5 @@ void sound_chips_attach(void)
 	s32_board.chips.pcm_write = pcm_write;
 	s32_board.chips.pcm_memory_read = pcm_memory_read;
 	s32_board.chips.pcm_memory_write = pcm_memory_write;
+	s32_board.chips.pcm_memory_map_page = pcm_memory_map_page;
 }

@@ -36,7 +36,7 @@ void sound_irq(void);
 void sound_main_loop(void);
 
 #ifdef __PSP__
-static uint64_t profile_z80_blocks, profile_z80_main_loops;
+static uint32_t profile_z80_blocks, profile_z80_main_loops;
 #endif
 
 static struct
@@ -56,7 +56,8 @@ void z80_block(int cycles)
 #endif
 	for (;;)
 	{
-		sound_chips_timers_due(z80.clock);
+		if (z80.clock >= sound_chips_next_timer)
+			sound_chips_timers_due(z80.clock);
 		if (!z80.interrupts || z80.after_ei || !z80.line)
 			break;
 		z80.interrupts = false;

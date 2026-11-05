@@ -50,6 +50,8 @@ uint8_t z80_read8(uint16_t address);
 uint16_t z80_read16(uint16_t address);
 void z80_write8(uint16_t address, uint8_t value);
 void z80_write16(uint16_t address, uint16_t value);
+/* Zero-copy a complete sound-ROM sample page into the RF5C68 wave window when the bus mapping permits. */
+bool s32_z80_map_pcm_sample_page(uint16_t source, uint16_t destination);
 uint8_t port_in(uint8_t port);
 void port_out(uint8_t port, uint8_t value);
 

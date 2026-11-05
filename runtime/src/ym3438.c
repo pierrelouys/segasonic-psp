@@ -223,7 +223,7 @@ static uint32_t chip_register(const s32_fm *chip, uint32_t number, int start, in
 
 static bool lfo_enabled(const s32_fm *chip)
 {
-	return chip_register(chip, REG_LFO, 3, 1) != 0;
+	return chip->lfo_enabled != 0;
 }
 
 /* Channel 3 with a frequency of its own for operators 1-3 (mode bits 01, and 10 for CSM) */
@@ -248,21 +248,6 @@ static uint32_t channel_frequency(const s32_fm *chip, uint32_t channel)
 static uint32_t special_frequency(const s32_fm *chip, uint32_t number)
 {
 	return chip_register(chip, 0xac + number, 0, 6) << 8 | chip->registers[0xa8 + number];
-}
-
-static uint32_t pm_depth(const s32_fm *chip, uint32_t channel)
-{
-	return chip_register(chip, 0xb4 + channel, 0, 3);
-}
-
-static bool ssg_enabled(const s32_fm *chip, const s32_fm_operator *op)
-{
-	return chip_register(chip, 0x90 + op->offset, 3, 1) != 0;
-}
-
-static uint32_t ssg_mode(const s32_fm *chip, const s32_fm_operator *op)
-{
-	return chip_register(chip, 0x90 + op->offset, 0, 3);
 }
 
 /* ---- status and timers ---- */
@@ -336,10 +321,10 @@ static int32_t pm_offset(uint32_t top_bits, uint32_t depth, int32_t lfo_pm)
 
 /* The phase step of an operator: its frequency number moved by the LFO's PM, shifted by its block,
    detuned, kept to 17 bits and multiplied */
-static uint32_t phase_step(const s32_fm *chip, const s32_fm_channel *channel, const s32_fm_operator *op, int32_t lfo_pm)
+static uint32_t phase_step(const s32_fm_channel *channel, const s32_fm_operator *op, int32_t lfo_pm)
 {
 	uint32_t number = field(op->block_frequency, 0, 11) << 1;
-	const uint32_t depth = pm_depth(chip, channel->offset);
+	const uint32_t depth = channel->pm_depth;
 
 	if (depth != 0)
 	{
@@ -389,11 +374,14 @@ static void refresh_values(const s32_fm *chip, const s32_fm_channel *channel, s3
 	op->multiple = chip_register(chip, 0x30 + at, 0, 4) * 2;
 	if (op->multiple == 0)
 		op->multiple = 1;
-	if (!lfo_enabled(chip) || pm_depth(chip, channel->offset) == 0)
-		op->step = phase_step(chip, channel, op, 0);
+	if (!lfo_enabled(chip) || channel->pm_depth == 0)
+		op->step = phase_step(channel, op, 0);
 	else
 		op->step = STEP_FOLLOWS_LFO;
 	op->total_level = chip_register(chip, 0x40 + at, 0, 7) << 3;
+	op->ssg_mode = (uint8_t)chip_register(chip, 0x90 + at, 0, 4);
+	if (!(op->ssg_mode & 8u)) op->ssg_inverted = 0;
+	op->am_enabled = (uint8_t)chip_register(chip, 0x60 + at, 7, 1);
 
 	/* 4 bits of sustain level, 15 meaning 31 */
 	uint32_t sustain = chip_register(chip, 0x80 + at, 4, 4);
@@ -411,14 +399,14 @@ static void refresh_values(const s32_fm *chip, const s32_fm_channel *channel, s3
 
 /* Key on: the attack starts from where the envelope is, the phase from 0 (a restart by SSG-EG keeps
    both the phase and the inversion) */
-static void start_attack(const s32_fm *chip, s32_fm_operator *op, bool restart)
+static void start_attack(s32_fm_operator *op, bool restart)
 {
 	if (op->stage == S32_FM_ATTACK)
 		return;
 	op->stage = S32_FM_ATTACK;
 	if (!restart)
 	{
-		op->ssg_inverted = (uint8_t)(ssg_enabled(chip, op) & field(ssg_mode(chip, op), 2, 1));
+		op->ssg_inverted = (uint8_t)(((op->ssg_mode & 8) != 0) & ((op->ssg_mode >> 2) & 1));
 		op->phase = 0;
 	}
 	/* the fastest attacks jump straight to the top */
@@ -443,14 +431,13 @@ static void start_release(s32_fm_operator *op)
 static bool refresh_operator(const s32_fm *chip, const s32_fm_channel *channel, s32_fm_operator *op)
 {
 	refresh_values(chip, channel, op);
-
 	const uint8_t key = op->keys != 0;
 
 	if (key != op->key)
 	{
 		op->key = key;
 		if (key)
-			start_attack(chip, op, false);
+			start_attack(op, false);
 		else
 			start_release(op);
 	}
@@ -461,12 +448,12 @@ static bool refresh_operator(const s32_fm *chip, const s32_fm_channel *channel, 
 
 /* SSG-EG, once the envelope is past its middle: modes 1/3/5/7 hold it at the bottom or the top, modes
    0/2/4/6 restart the attack, 2 and 6 turning it over each time, 0 and 4 resetting the phase */
-static void clock_ssg(const s32_fm *chip, s32_fm_operator *op)
+static void clock_ssg(s32_fm_operator *op)
 {
 	if (!(op->attenuation & 0x200))
 		return;
 
-	const uint32_t mode = ssg_mode(chip, op);
+	const uint32_t mode = op->ssg_mode & 7;
 
 	if (mode & 1)
 	{
@@ -478,7 +465,7 @@ static void clock_ssg(const s32_fm *chip, s32_fm_operator *op)
 	{
 		op->ssg_inverted ^= (uint8_t)field(mode, 1, 1);
 		if (op->stage == S32_FM_DECAY || op->stage == S32_FM_SUSTAIN)
-			start_attack(chip, op, true);
+			start_attack(op, true);
 		if (field(mode, 1, 1) == 0)
 			op->phase = 0;
 	}
@@ -487,7 +474,7 @@ static void clock_ssg(const s32_fm *chip, s32_fm_operator *op)
 }
 
 /* A step of the envelope: 'counter' is the envelope counter in whole steps */
-static void clock_envelope(const s32_fm *chip, s32_fm_operator *op, uint32_t counter)
+static void clock_envelope(s32_fm_operator *op, uint32_t counter)
 {
 	if (op->stage == S32_FM_ATTACK && op->attenuation == 0)
 		op->stage = S32_FM_DECAY;
@@ -517,7 +504,7 @@ static void clock_envelope(const s32_fm *chip, s32_fm_operator *op, uint32_t cou
 	else
 	{
 		/* SSG-EG moves four times as fast, and only in the upper half */
-		if (!ssg_enabled(chip, op))
+		if (!(op->ssg_mode & 8))
 			op->attenuation = (uint16_t)(op->attenuation + increment);
 		else if (op->attenuation < 0x200)
 			op->attenuation = (uint16_t)(op->attenuation + 4 * increment);
@@ -526,44 +513,59 @@ static void clock_envelope(const s32_fm *chip, s32_fm_operator *op, uint32_t cou
 	}
 }
 
-static void clock_operator(const s32_fm *chip, const s32_fm_channel *channel, s32_fm_operator *op, uint32_t envelope_counter, int32_t lfo_pm)
+static void clock_operator(const s32_fm_channel *channel, s32_fm_operator *op, bool envelope_fires, uint32_t envelope_counter, int32_t lfo_pm)
 {
-	if (ssg_enabled(chip, op))
-		clock_ssg(chip, op);
+	/* Non-SSG release tails are inaudible beyond QUIET. Keep the envelope
+	   moving until it reaches its terminal 0x3ff clamp, then stop all work. */
+	if (!(op->ssg_mode & 8))
+	{
+		if (op->stage == S32_FM_RELEASE && op->attenuation > QUIET)
+		{
+			if (op->attenuation != 0x3ff && envelope_fires)
+				clock_envelope(op, envelope_counter >> 2);
+			return;
+		}
+	}
 	else
-		op->ssg_inverted = 0;
-	if (field(envelope_counter, 0, 2) == 0)
-		clock_envelope(chip, op, envelope_counter >> 2);
+		clock_ssg(op);
+	if (envelope_fires)
+		clock_envelope(op, envelope_counter >> 2);
 
 	uint32_t step = op->step;
 
 	if (step == STEP_FOLLOWS_LFO)
-		step = phase_step(chip, channel, op, lfo_pm);
+		step = phase_step(channel, op, lfo_pm);
 	op->phase += step;
 }
 
 /* The envelope as heard: turned over by SSG-EG, with the LFO's AM and the total level, at most 0x3FF */
-static uint32_t envelope_attenuation(const s32_fm *chip, const s32_fm_operator *op, uint32_t am_offset)
+static uint32_t envelope_attenuation(const s32_fm_operator *op, uint32_t am_offset)
 {
 	uint32_t attenuation = op->attenuation;
 
 	if (op->ssg_inverted)
 		attenuation = (0x200 - attenuation) & 0x3ff;
-	if (chip_register(chip, 0x60 + op->offset, 7, 1))
+	if (op->am_enabled)
 		attenuation += am_offset;
 	attenuation += op->total_level;
 	return attenuation < 0x3ff ? attenuation : 0x3ff;
 }
 
 /* An operator's output at a point of its wave: 14 bits, signed */
-static int32_t operator_output(const s32_fm *chip, const s32_fm_operator *op, uint32_t point, uint32_t am_offset)
+static int32_t operator_output(const s32_fm_operator *op, uint32_t point, uint32_t am_offset)
 {
 	if (op->attenuation > QUIET)
 		return 0;
 
+	const uint32_t envelope_atten = envelope_attenuation(op, am_offset);
+	/* The largest sine attenuation is 0x859 (under 0x900). At envelope
+	   attenuation 0x340, even a zero-attenuation sine peak exceeds the volume
+	   ROM's non-zero range (0x1FE8 >> 13 == 0). Avoid both ROM lookups for
+	   operators silenced by total level / AM, not only by their raw EG. */
+	if (envelope_atten >= 0x340)
+		return 0;
 	const uint32_t sine = sine_attenuation(point & 0x3ff);
-	const uint32_t envelope = envelope_attenuation(chip, op, am_offset) << 2;
-	const int32_t volume = (int32_t)attenuation_to_volume((sine & 0x7fff) + envelope);
+	const int32_t volume = (int32_t)attenuation_to_volume((sine & 0x7fff) + (envelope_atten << 2));
 
 	return (sine & 0x8000) ? -volume : volume;
 }
@@ -571,56 +573,52 @@ static int32_t operator_output(const s32_fm *chip, const s32_fm_operator *op, ui
 /* ---- channels ---- */
 
 /* The LFO's AM for a channel, by its AM depth: none, or the LFO's 0-0x3F as 0-0x0F, 0-0x3F or 0-0x7E */
-static uint32_t am_offset(const s32_fm *chip, uint32_t channel)
+static uint32_t am_offset(const s32_fm *chip, const s32_fm_channel *channel)
 {
-	const uint32_t shift = (1u << (chip_register(chip, 0xb4 + channel, 4, 2) ^ 3)) - 1;
-
-	return ((uint32_t)chip->lfo_am << 1) >> shift;
+	return ((uint32_t)chip->lfo_am << 1) >> channel->am_shift;
 }
 
 /* A channel's sample, added to the outputs it is panned to */
 static void channel_output(const s32_fm *chip, s32_fm_channel *channel, int32_t out[2])
 {
-	const uint32_t at = channel->offset;
-	const uint32_t am = am_offset(chip, at);
+	const uint32_t am = am_offset(chip, channel);
 	const s32_fm_operator *ops = channel->operators;
 
 	/* operator 1 modulates itself with the sum of its last two outputs, scaled by the feedback level */
-	const uint32_t feedback = chip_register(chip, 0xb0 + at, 3, 3);
 	int32_t modulation = 0;
 
-	if (feedback != 0)
-		modulation = shift_down(channel->feedback[0] + channel->feedback[1], (int)(10 - feedback));
+	if (channel->feedback_shift != 0)
+		modulation = shift_down(channel->feedback[0] + channel->feedback[1], channel->feedback_shift);
 
-	const int32_t first = operator_output(chip, &ops[0], (ops[0].phase >> 10) + (uint32_t)modulation, am);
+	const int32_t first = operator_output(&ops[0], (ops[0].phase >> 10) + (uint32_t)modulation, am);
 
 	channel->feedback_next = (int16_t)first;
-	if (chip_register(chip, 0xb4 + at, 6, 2) == 0)
+	if (channel->pan == 0)
 		return;
 
 	/* the operators' outputs, and their sums, as the algorithms take them: 0 none, 1-3 operators 1-3,
 	   5-7 operators 1 + 2, 1 + 3, 2 + 3 */
-	const algorithm *route = &algorithms[chip_register(chip, 0xb0 + at, 0, 3)];
+	const algorithm *route = &algorithms[channel->algorithm];
 	int16_t outputs[8];
 
 	outputs[0] = 0;
 	outputs[1] = (int16_t)first;
-	outputs[2] = (int16_t)operator_output(chip, &ops[1], (ops[1].phase >> 10) + (uint32_t)shift_down(outputs[route->input2], 1), am);
+	outputs[2] = (int16_t)operator_output(&ops[1], (ops[1].phase >> 10) + (uint32_t)shift_down(outputs[route->input2], 1), am);
 	outputs[5] = (int16_t)(outputs[1] + outputs[2]);
-	outputs[3] = (int16_t)operator_output(chip, &ops[2], (ops[2].phase >> 10) + (uint32_t)shift_down(outputs[route->input3], 1), am);
+	outputs[3] = (int16_t)operator_output(&ops[2], (ops[2].phase >> 10) + (uint32_t)shift_down(outputs[route->input3], 1), am);
 	outputs[6] = (int16_t)(outputs[1] + outputs[3]);
 	outputs[7] = (int16_t)(outputs[2] + outputs[3]);
 
 	/* the carriers, 9 bits each, clipped to -257..256 as they add up (a single carrier needs no clip) */
-	int32_t sum = shift_down(operator_output(chip, &ops[3], (ops[3].phase >> 10) + (uint32_t)shift_down(outputs[route->input4], 1), am), OUTPUT_SHIFT);
+	int32_t sum = shift_down(operator_output(&ops[3], (ops[3].phase >> 10) + (uint32_t)shift_down(outputs[route->input4], 1), am), OUTPUT_SHIFT);
 
 	for (int index = 0; index < 3; index++)
 		if (route->carriers & (1u << index))
 			sum = clamp(sum + shift_down(outputs[index + 1], OUTPUT_SHIFT), -OUTPUT_CLIP - 1, OUTPUT_CLIP);
 
-	if (chip_register(chip, 0xb4 + at, 7, 1))
+	if (channel->pan & 2)
 		out[0] += sum;
-	if (chip_register(chip, 0xb4 + at, 6, 1))
+	if (channel->pan & 1)
 		out[1] += sum;
 }
 
@@ -628,6 +626,15 @@ static void channel_output(const s32_fm *chip, s32_fm_channel *channel, int32_t 
 static bool refresh_channel(const s32_fm *chip, s32_fm_channel *channel)
 {
 	bool heard = false;
+	const uint32_t at = channel->offset;
+	const uint32_t feedback = chip_register(chip, 0xb0 + at, 3, 3);
+	const uint32_t am_depth = chip_register(chip, 0xb4 + at, 4, 2);
+
+	channel->algorithm = (uint8_t)chip_register(chip, 0xb0 + at, 0, 3);
+	channel->feedback_shift = feedback ? (uint8_t)(10 - feedback) : 0;
+	channel->am_shift = (uint8_t)((1u << (am_depth ^ 3)) - 1);
+	channel->pan = (uint8_t)chip_register(chip, 0xb4 + at, 6, 2);
+	channel->pm_depth = (uint8_t)chip_register(chip, 0xb4 + at, 0, 3);
 
 	for (int index = 0; index < 4; index++)
 		if (refresh_operator(chip, channel, &channel->operators[index]))
@@ -642,9 +649,9 @@ static int32_t clock_lfo(s32_fm *chip)
 {
 	if (!lfo_enabled(chip))
 	{
-		/* stopped, the counter stays at 0, where the AM is at its deepest */
-		chip->lfo_counter = 0;
-		chip->lfo_am = 0x3f;
+		/* A stopped LFO resets its counter on a sample, not on a register write. */
+		if (chip->lfo_counter != 0) chip->lfo_counter = 0;
+		if (chip->lfo_am != 0x3f) chip->lfo_am = 0x3f;
 		return 0;
 	}
 
@@ -686,6 +693,7 @@ static void clock_chip(s32_fm *chip)
 	/* the envelopes step on one sample in three: the low two bits count 0, 1, 2 */
 	if (field(++chip->envelope_counter, 0, 2) == 3)
 		chip->envelope_counter++;
+	const bool envelope_fires = (chip->envelope_counter & 3u) == 0;
 
 	const int32_t lfo_pm = clock_lfo(chip);
 
@@ -696,7 +704,7 @@ static void clock_chip(s32_fm *chip)
 		channel->feedback[0] = channel->feedback[1];
 		channel->feedback[1] = channel->feedback_next;
 		for (int op = 0; op < 4; op++)
-			clock_operator(chip, channel, &channel->operators[op], chip->envelope_counter, lfo_pm);
+			clock_operator(channel, &channel->operators[op], envelope_fires, chip->envelope_counter, lfo_pm);
 	}
 }
 
@@ -749,6 +757,11 @@ static void write_register(s32_fm *chip, uint32_t number, uint8_t data)
 		return;
 
 	chip->registers[number] = data;
+	if (number == REG_LFO)
+	{
+		chip->lfo_enabled = (data >> 3) & 1u;
+		chip->lfo_period = (uint8_t)lfo_periods[data & 7u];
+	}
 	if (number == REG_KEY)
 	{
 		uint32_t channel = field(data, 0, 2);
@@ -802,6 +815,8 @@ void s32_fm_reset(s32_fm *chip)
 {
 	change_status(chip, 0, 0xff);
 	memset(chip->registers, 0, sizeof(chip->registers));
+	chip->lfo_enabled = 0;
+	chip->lfo_period = (uint8_t)lfo_periods[0];
 
 	/* every channel to both outputs */
 	chip->registers[0xb4] = chip->registers[0xb5] = chip->registers[0xb6] = 0xc0;
@@ -908,8 +923,8 @@ static void render_channels(s32_fm *chip, int32_t out[2])
 	{
 		const int32_t dac = sign_extend(chip->dac_data, 9);
 
-		out[0] = chip_register(chip, 0x1b6, 7, 1) ? dac : 0;
-		out[1] = chip_register(chip, 0x1b6, 6, 1) ? dac : 0;
+		out[0] = (chip->channels[5].pan & 2) ? dac : 0;
+		out[1] = (chip->channels[5].pan & 1) ? dac : 0;
 		channels ^= 1u << 5;
 	}
 
@@ -934,16 +949,24 @@ void s32_fm_generate(s32_fm *chip, int32_t out[2])
 /* ---- two samples at once ---- */
 
 /* An operator's two steps: the same as clock_operator twice, but a steady phase step is added in one go */
-static void clock_operator_pair(const s32_fm *chip, const s32_fm_channel *channel, s32_fm_operator *op,
+static void clock_operator_pair(const s32_fm_channel *channel, s32_fm_operator *op,
 	const uint32_t counters[2], const bool fires[2], const int32_t lfo_pm[2])
 {
-	if (!ssg_enabled(chip, op) && op->step != STEP_FOLLOWS_LFO)
+	if (!(op->ssg_mode & 8) && op->step != STEP_FOLLOWS_LFO)
 	{
-		op->ssg_inverted = 0;
+		if (op->stage == S32_FM_RELEASE && op->attenuation > QUIET)
+		{
+			if (op->attenuation != 0x3ff)
+			{
+				if (fires[0]) clock_envelope(op, counters[0] >> 2);
+				if (fires[1]) clock_envelope(op, counters[1] >> 2);
+			}
+			return;
+		}
 		if (fires[0])
-			clock_envelope(chip, op, counters[0] >> 2);
+			clock_envelope(op, counters[0] >> 2);
 		if (fires[1])
-			clock_envelope(chip, op, counters[1] >> 2);
+			clock_envelope(op, counters[1] >> 2);
 		op->phase += op->step << 1;
 		return;
 	}
@@ -951,14 +974,14 @@ static void clock_operator_pair(const s32_fm *chip, const s32_fm_channel *channe
 	{
 		uint32_t step = op->step;
 
-		if (ssg_enabled(chip, op))
-			clock_ssg(chip, op);
-		else
-			op->ssg_inverted = 0;
+		if (op->ssg_mode & 8)
+			clock_ssg(op);
 		if (fires[sample])
-			clock_envelope(chip, op, counters[sample] >> 2);
+			clock_envelope(op, counters[sample] >> 2);
+		if (!(op->ssg_mode & 8) && op->stage == S32_FM_RELEASE && op->attenuation > QUIET)
+			continue;
 		if (step == STEP_FOLLOWS_LFO)
-			step = phase_step(chip, channel, op, lfo_pm[sample]);
+			step = phase_step(channel, op, lfo_pm[sample]);
 		op->phase += step;
 	}
 }
@@ -1000,7 +1023,7 @@ static void clock_chip_pair(s32_fm *chip)
 		if (!(chip->active_channels & (1u << index)))
 			continue;
 		for (int op = 0; op < 4; op++)
-			clock_operator_pair(chip, channel, &channel->operators[op], counters, fires, lfo_pm);
+			clock_operator_pair(channel, &channel->operators[op], counters, fires, lfo_pm);
 	}
 }
 

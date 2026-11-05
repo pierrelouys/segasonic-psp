@@ -35,13 +35,16 @@ static int32_t clamp16(int32_t value)
 
 static uint8_t wave(const s32_pcm *chip, uint32_t address)
 {
-	return chip->memory[(address >> ADDRESS_SHIFT) & 0xffff];
+	const uint32_t index = (address >> ADDRESS_SHIFT) & 0xffff;
+	return chip->pages[index >> 8][index & 0xff];
 }
 
 void s32_pcm_reset(s32_pcm *chip, uint8_t *memory)
 {
 	memset(chip, 0, sizeof(*chip));
 	chip->memory = memory;
+	for (uint32_t page = 0; page < S32_PCM_PAGE_COUNT; page++)
+		chip->pages[page] = memory + page * S32_PCM_PAGE_SIZE;
 }
 
 void s32_pcm_write(s32_pcm *chip, int offset, uint8_t data)
@@ -98,12 +101,32 @@ void s32_pcm_write(s32_pcm *chip, int offset, uint8_t data)
 
 uint8_t s32_pcm_memory_read(const s32_pcm *chip, int offset)
 {
-	return chip->memory[(chip->wave_bank | (uint32_t)offset) & 0xffff];
+	const uint32_t address = (chip->wave_bank | (uint32_t)offset) & 0xffff;
+	return chip->pages[address >> 8][address & 0xff];
 }
 
 void s32_pcm_memory_write(s32_pcm *chip, int offset, uint8_t data)
 {
-	chip->memory[(chip->wave_bank | (uint32_t)offset) & 0xffff] = data;
+	const uint32_t address = (chip->wave_bank | (uint32_t)offset) & 0xffff;
+	const uint32_t page = address >> 8;
+	uint8_t *backing = chip->memory + page * S32_PCM_PAGE_SIZE;
+
+	if (chip->pages[page] != backing)
+	{
+		memcpy(backing, chip->pages[page], S32_PCM_PAGE_SIZE);
+		chip->pages[page] = backing;
+	}
+	backing[address & 0xff] = data;
+}
+
+int s32_pcm_memory_map_page(s32_pcm *chip, int offset, const uint8_t *source)
+{
+	const uint32_t address = (chip->wave_bank | (uint32_t)offset) & 0xffff;
+
+	if (!source || (address & (S32_PCM_PAGE_SIZE - 1)) != 0)
+		return 0;
+	chip->pages[address >> 8] = source;
+	return 1;
 }
 
 void s32_pcm_generate(s32_pcm *chip, int32_t out[2])

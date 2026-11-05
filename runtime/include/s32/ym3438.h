@@ -62,6 +62,8 @@ typedef struct s32_fm_operator
 	uint32_t total_level;            /* added to the envelope, 0-0x3F8 */
 	uint32_t sustain_level;          /* where decay turns into sustain, 0-0x3E0 */
 	uint8_t rates[S32_FM_STAGES];    /* each stage's rate, 0-63, key scaling included */
+	uint8_t ssg_mode;                /* register 0x90: enable and shape, cached at refresh */
+	uint8_t am_enabled;              /* register 0x60 bit 7, cached at refresh */
 } s32_fm_operator;
 
 typedef struct s32_fm_channel
@@ -69,6 +71,11 @@ typedef struct s32_fm_channel
 	uint16_t offset;                 /* of its registers: 0-2, 0x100-0x102 */
 	int16_t feedback[2];             /* operator 1's last two outputs */
 	int16_t feedback_next;           /* its output of this sample, which goes in at the next */
+	uint8_t algorithm;               /* 0-7, cached from register 0xB0 */
+	uint8_t feedback_shift;          /* 0 when feedback is off, otherwise 10-level */
+	uint8_t am_shift;                /* the channel's AM depth shift */
+	uint8_t pan;                     /* left/right enables, bits 7:6 */
+	uint8_t pm_depth;                /* cached from register 0xB4 */
 	s32_fm_operator operators[4];    /* 1, 2, 3, 4: registers +0, +8, +4, +12 */
 } s32_fm_channel;
 
@@ -92,6 +99,8 @@ typedef struct s32_fm
 	uint8_t registers[S32_FM_REGISTERS];
 	uint32_t envelope_counter;       /* x.2: the envelopes move when the low two bits wrap, every third sample */
 	uint32_t lfo_counter;
+	uint8_t lfo_enabled;            /* cached REG_LFO enable bit */
+	uint8_t lfo_period;             /* cached period in samples */
 	uint8_t lfo_am;                  /* the LFO's amplitude modulation, 0-0x3F */
 	uint8_t status;
 	uint8_t irq_state;

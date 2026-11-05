@@ -11,7 +11,7 @@
  *    license:BSD-3-Clause
  *    Usage: sonic_headless [--frames N] [--hashes FILE] [--script FILE]
  *                          [--dump-frame N --dump-dir DIR] [--video-hashes FILE] [--video-dump N ... --video-dir DIR]
- *                          [--sound-hashes FILE] [--sound-levels FILE] [--wide] [--assets FILE] [--extract ROM_SET]
+ *                          [--sound-hashes FILE] [--sound-levels FILE] [--wide] [--assets FILE] [--psp-assets DIR] [--extract ROM_SET]
  *                          [--actions FILE]
  *    The game's data is its assets pack (game/data.h): --assets, or segasonic.assets beside the executable.
  *    --extract first writes that pack from the player's ROM set (a .zip or a folder), as the first run does
@@ -59,7 +59,7 @@
 #define USAGE "Usage: sonic_headless [--frames N] [--hashes FILE] [--script FILE]" \
 	" [--dump-frame N --dump-dir DIR] [--video-hashes FILE] [--video-dump N ... --video-dir DIR]" \
 	" [--sound-hashes FILE] [--sound-levels FILE] [--sprite-census FILE] [--tile-census FILE] [--memory-census FILE] [--wide]" \
-	" [--assets FILE] [--extract ROM_SET]" USAGE_ACTIONS "\n"
+	" [--assets FILE] [--psp-assets DIR] [--extract ROM_SET]" USAGE_ACTIONS "\n"
 #define ASSETS_FILE "segasonic.assets"
 #define MAX_VIDEO_DUMPS 64
 #define CENSUS_SLOTS (1u << 20)
@@ -457,8 +457,8 @@ int main(int argc, char **argv)
 	const char *memory_census_path = NULL;
 	const char *assets_path = NULL;
 	const char *extract_source = NULL;
-	const char *psp_pack_path = NULL;    /* --psp-pack: the PSP's pack, its sprites through the pager */
-	unsigned psp_pack_slots = 0;
+	const char *psp_assets_path = NULL; /* raw PSP region files; sprites read through the pager */
+	unsigned psp_asset_slots = 0;
 	char beside[1024];
 	bool frames_given = false;
 
@@ -509,10 +509,10 @@ int main(int argc, char **argv)
 			memory_census_path = argv[++index];
 		else if (strcmp(argv[index], "--assets") == 0 && index + 1 < argc)
 			assets_path = argv[++index];
-		else if (strcmp(argv[index], "--psp-pack") == 0 && index + 1 < argc)
-			psp_pack_path = argv[++index];
+		else if (strcmp(argv[index], "--psp-assets") == 0 && index + 1 < argc)
+			psp_assets_path = argv[++index];
 		else if (strcmp(argv[index], "--pager-slots") == 0 && index + 1 < argc)
-			psp_pack_slots = (unsigned)atoi(argv[++index]);
+			psp_asset_slots = (unsigned)atoi(argv[++index]);
 		else if (strcmp(argv[index], "--extract") == 0 && index + 1 < argc)
 			extract_source = argv[++index];
 		else
@@ -553,11 +553,11 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-	if (psp_pack_path)
+	if (psp_assets_path)
 	{
-		if (s32_pager_open(psp_pack_path, psp_pack_slots) != PAGER_OK)
+		if (s32_pager_open(psp_assets_path, psp_asset_slots) != PAGER_OK)
 		{
-			fprintf(stderr, "%s: the PSP pack cannot be read\n", psp_pack_path);
+			fprintf(stderr, "%s: the PSP asset directory cannot be read\n", psp_assets_path);
 			return 1;
 		}
 	}
@@ -592,9 +592,9 @@ int main(int argc, char **argv)
 	if (video_hashes_path || video_dump_count || sprite_census_path || tile_census_path)
 	{
 #ifdef SEGASONIC_CONSOLE
-		if (!psp_pack_path)    /* (the PSP's pack has the console's changes made) */
+		if (!psp_assets_path)    /* (the directory's sprite region has the console's changes made) */
 			console_prepare_sprites(game_sprites, GAME_SPRITES_SIZE, game_program);
-		s32_video_init(game_tiles, GAME_TILES_SIZE, psp_pack_path ? NULL : game_sprites, GAME_SPRITES_SIZE);
+		s32_video_init(game_tiles, GAME_TILES_SIZE, psp_assets_path ? NULL : game_sprites, GAME_SPRITES_SIZE);
 		s32_board.frame_shown = console_draw_frame;    /* (WIDE's sides of a stage's map too) */
 #else
 		s32_video_init(game_tiles, GAME_TILES_SIZE, game_sprites, GAME_SPRITES_SIZE);
@@ -654,7 +654,7 @@ int main(int argc, char **argv)
 	if (!setjmp(finished))
 		program_run();
 
-	if (psp_pack_path)
+	if (psp_assets_path)
 	{
 		uint64_t loads, evictions;
 

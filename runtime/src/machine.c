@@ -10,6 +10,7 @@
  *    Behavior follows MAME sega/segas32.cpp, segas32_v.cpp and segas32_m.cpp (Aaron Giles).
  */
 #include "internal.h"
+#include "s32/video.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -200,7 +201,13 @@ static void palette_store(uint32_t index, uint16_t data, uint16_t mask, bool alt
 	value = (uint16_t)((value & ~mask) | (data & mask));
 	if (alternate)
 		value = from_alternate_format(value);
-	s32_board.palette[index] = value;
+	if (s32_board.palette[index] != value)
+	{
+		s32_board.palette[index] = value;
+#ifdef __PSP__
+		s32_video_palette_store(index, value);
+#endif
+	}
 }
 
 static void palette_write(uint32_t index, uint16_t data, uint16_t mask)
@@ -428,8 +435,19 @@ static void bus_write(uint32_t address, uint16_t data, uint16_t mask)
 				store16(&s32_board.work_ram[address & 0xffff], data, mask);
 			break;
 		case 0x3:
-			store16(&s32_board.video_ram[address & 0x1ffff], data, mask);
+		{
+			uint8_t *word = &s32_board.video_ram[address & 0x1ffff];
+#ifdef __PSP__
+			const uint16_t old_value = load16(word);
+#endif
+			store16(word, data, mask);
+#ifdef __PSP__
+			/* Same-value writes do not invalidate the PSP's cached layer raster. */
+			if (load16(word) != old_value)
+				s32_video_vram_changed((address & 0x1ffff) >> 1, old_value, load16(word));
+#endif
 			break;
+		}
 		case 0x4:
 			store16(&s32_board.sprite_ram[address & 0x1ffff], data, mask);
 			break;
@@ -555,6 +573,9 @@ void s32_init(const uint8_t *program)
 	/* callbacks, the sound chips, the sound ROM and the timing survive; everything else starts from
 	   power-on. A saved EEPROM is loaded after this. */
 	memset(&s32_board, 0, sizeof(s32_board));
+#ifdef __PSP__
+	s32_video_palette_reset();
+#endif
 	s32_board.irq_changed = irq_changed;
 	s32_board.controls_update = controls_update;
 	s32_board.log = log;

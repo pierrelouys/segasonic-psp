@@ -3,7 +3,7 @@
  *    Description: Sega System 32 video: draws each frame of the board from its memories, as the hardware does
  *    Version:     0.1.0
  *    Created:     13-10-2026
- *    Modified:    19-10-2026
+ *    Modified:    31-10-2026
  *    Author:      Sebastian Toyos
  *
  *    license:BSD-3-Clause
@@ -51,6 +51,89 @@ bool s32_video_cell_blank(uint16_t cell);
    cells whose mark is not 0 take their word from 'words'; NULL, none (the arcade's) */
 #define S32_VIDEO_CELLS 0x10000
 void s32_video_set_cells(const uint16_t *words, const uint8_t *marks);
+#ifdef __PSP__
+/* Optional PSP GU compositor. Surfaces are supplied bottom-to-top. The port may return false
+   for frame features it cannot represent exactly; the reference software mixer then runs. */
+typedef struct s32_video_gu_surface
+{
+	const uint16_t *pixels; /* layer pixels; NULL for sprite-group surfaces */
+	int stride;             /* layer row stride in uint16_t pixels */
+	uint16_t palette_base;
+	uint32_t palette_epoch; /* generation for this layer or sprite priority group */
+	uint32_t content_epoch; /* raw layer pixels; independent of palette changes */
+	const uint8_t *dirty_rows; /* optional HEIGHT-byte row mask for partial raw-layer uploads */
+	uint16_t sprite_blend;
+	uint8_t shift;
+	uint8_t index;          /* layer index, or sprite group when is_sprite */
+	uint8_t priority;
+	uint8_t offsets[3];     /* signed 6-bit channel offsets, already sign-extended */
+	uint8_t blend;
+	bool is_sprite;
+} s32_video_gu_surface;
+
+typedef struct s32_video_gu_frame
+{
+	int width, stride, left, right, top, bottom;
+	const uint16_t *palette;
+	uint32_t palette_epoch;
+	const uint16_t *sprites;
+	const bool *sprite_rows; /* conservative non-empty source rows for the selected sprite buffer */
+	const uint16_t *sprite_left, *sprite_right; /* optional conservative x bounds per source row */
+	uint8_t sprite_group_shift, sprite_group_mask, sprite_flips;
+	uint16_t sprite_bits, shadow_mask, shadow_pen;
+	uint8_t blend_factor;   /* original mixer weight: top=(7-factor)/8, below=(factor+1)/8 */
+	const s32_video_gu_surface *surfaces; /* bottom-to-top */
+	int surface_count;
+	bool layers_precolored; /* layer pixels already contain ABGR1555 and live in locked GE textures */
+} s32_video_gu_frame;
+typedef bool (*s32_video_gu_compositor)(const s32_video_gu_frame *frame, void *userdata);
+typedef bool (*s32_video_gu_layer_targets_lock)(uint16_t *pixels[8], int strides[8],
+                                                uint32_t layer_mask, void *userdata);
+typedef void (*s32_video_gu_layer_targets_unlock)(void *userdata);
+void s32_video_set_gu_compositor(s32_video_gu_compositor compositor, void *userdata);
+void s32_video_set_gu_layer_targets(s32_video_gu_layer_targets_lock lock_targets,
+                                    s32_video_gu_layer_targets_unlock unlock_targets,
+                                    void *userdata);
+
+void s32_video_palette_reset(void);
+void s32_video_palette_store(uint32_t index, uint16_t value);
+void s32_video_disabled_layers_read_reset(uint64_t counts[6]);
+void s32_video_mix_fast_rows_read_reset(uint64_t *fast_rows, uint64_t *total_rows);
+void s32_video_vram_changed(uint32_t word_index, uint16_t old_value, uint16_t new_value);
+#define S32_VIDEO_VRAM_DIAG_TOP 8
+/* Most frequently changed VRAM words and the raster layers they invalidate, since
+   the previous diagnostic interval.  Addresses are word offsets within video RAM. */
+void s32_video_vram_diagnostics_read_reset(uint16_t words[S32_VIDEO_VRAM_DIAG_TOP],
+	uint16_t values[S32_VIDEO_VRAM_DIAG_TOP], uint32_t writes[S32_VIDEO_VRAM_DIAG_TOP],
+	uint64_t invalidations[8]);
+/* PSP tile cache counters: page hits/misses and lazy 16x16 cell decodes in the last interval. */
+void s32_video_tile_page_cache_read_reset(uint64_t *hits, uint64_t *misses, uint64_t *cell_decodes);
+bool s32_video_tile_page_cache_available(void);
+int s32_video_tile_page_cache_capacity(void);
+/* Counts direct 1:1 and generic sprite rows in the last profiling interval. */
+void s32_video_sprite_row_paths_read_reset(uint64_t *unity_rows, uint64_t *generic_rows);
+void s32_video_sprite_specialized_rows_read_reset(uint64_t *direct_rows, uint64_t *indirect_rows);
+typedef enum
+{
+	S32_VIDEO_LAYER_CACHE_MISS_FIRST = 0,
+	S32_VIDEO_LAYER_CACHE_MISS_UNSUPPORTED,
+	S32_VIDEO_LAYER_CACHE_MISS_TRANSIENT_CELLS,
+	S32_VIDEO_LAYER_CACHE_MISS_TILE_OBSERVER,
+	S32_VIDEO_LAYER_CACHE_MISS_VRAM,
+	S32_VIDEO_LAYER_CACHE_MISS_PALETTE,
+	S32_VIDEO_LAYER_CACHE_MISS_LAYER_MASK,
+	S32_VIDEO_LAYER_CACHE_MISS_TILEBANK,
+	S32_VIDEO_LAYER_CACHE_MISS_GEOMETRY,
+	S32_VIDEO_LAYER_CACHE_MISS_MIXER,
+	S32_VIDEO_LAYER_CACHE_MISS_TARGETS,
+	S32_VIDEO_LAYER_CACHE_MISS_TARGET_LOCK,
+	S32_VIDEO_LAYER_CACHE_MISS_COUNT
+} s32_video_layer_raster_cache_miss_reason;
+void s32_video_layer_raster_cache_read_reset(uint64_t *hits, uint64_t *misses,
+	uint64_t *partial_frames, uint64_t *reused_layers, uint64_t *redrawn_layers,
+	uint64_t reasons[S32_VIDEO_LAYER_CACHE_MISS_COUNT]);
+#endif
+/* Notify the video lookup cache when board palette RAM changes. */
 
 /* What the board calls (s32_video_init sets them): the sprite commands, and the start of VBLANK */
 void s32_video_sprites(bool erase, bool draw);
@@ -90,6 +173,10 @@ bool s32_video_picture_planned(void);
 
 /* The last frame: S32_VIDEO_MAX_WIDTH pixels a row, S32_VIDEO_HEIGHT rows; its width is 320 or 416 */
 const uint32_t *s32_video_frame(int *width);
+#ifdef __PSP__
+/* Native BGR565 output for the PSP streaming texture; avoids a full-frame RGB888 repack. */
+const uint16_t *s32_video_frame_psp565(int *width);
+#endif
 
 /* FNV-1a hash of the last frame's visible pixels (red, green, blue bytes), as tools/reference/s32ref
    writes it */

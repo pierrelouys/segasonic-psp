@@ -79,6 +79,7 @@ typedef struct s32_sound_chips
 	void (*pcm_write)(int offset, uint8_t data);            /* RF5C68 registers 0-8 */
 	uint8_t (*pcm_memory_read)(int offset);                 /* its 4 KB window on the wave memory */
 	void (*pcm_memory_write)(int offset, uint8_t data);
+	int (*pcm_memory_map_page)(int offset, const uint8_t *source); /* ROM-backed RF5C68 wave page */
 } s32_sound_chips;
 
 /* Controls, active low like the board: a cleared bit is a pressed button */

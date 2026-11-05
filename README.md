@@ -262,8 +262,8 @@ and comes here by merge:
 ```
 console/                the console version: what it changes in the game (replaced.txt) and how
                         (console.c), and what is next (PLAN.md)
-ports/sdl2/             the window: the picture, sound and controls on SDL2, the settings, the first run
-                        (first_run.c), the console's actions and their keys (actions.c, controls.ini),
+ports/sdl2/             the window: picture, sound and controls on SDL2 (PSP sound uses native sceAudio),
+                        the settings, the first run (first_run.c), the console's actions and their keys (actions.c, controls.ini),
                         the pictures of Kenney's (prompts/, font/), the executables' icon (icon/,
                         tools/make_icon.py)
 ports/headless/         the game without a window, for checks and screenshots

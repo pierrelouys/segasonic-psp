@@ -20,6 +20,12 @@
  */
 #include "internal.h"
 
+#include <string.h>
+
+#ifdef __PSP__
+static uint32_t profile_pcm_pages_mapped;
+#endif
+
 /* The Z80 interrupt line follows the highest vector with an unmasked input pending; vector N puts
    2 x N on the bus */
 static void update_sound_irq(void)
@@ -126,4 +132,41 @@ void s32_z80_out(uint8_t port, uint8_t data)
 				s32_board.sound_spare = data;
 			break;
 	}
+}
+
+
+/* The sound driver copies 256-byte PCM sample pages from its banked sound ROM into the
+   RF5C68's selected 4 KB wave window. Both sides are page-aligned for normal sample streaming,
+   so the wave page can alias immutable ROM data until a later write triggers copy-on-write. */
+bool s32_z80_map_pcm_sample_page(uint16_t source, uint16_t destination)
+{
+	uint32_t source_offset;
+
+	if (source < 0xa000u || source > 0xbf00u || destination < 0xd000u || destination > 0xdf00u
+		|| (source & 0xffu) != 0 || (destination & 0xffu) != 0 || !s32_board.chips.pcm_memory_map_page)
+		return false;
+
+	source_offset = (uint32_t)s32_board.sound_bank * 0x2000u + (source & 0x1fffu);
+	if (source_offset > S32_SOUND_ROM_SIZE - 0x100u)
+		return false;
+
+	if (!s32_board.sound_rom || !s32_board.chips.pcm_memory_map_page(
+		destination & 0x0fffu, s32_board.sound_rom + source_offset))
+		return false;
+#ifdef __PSP__
+	profile_pcm_pages_mapped++;
+#endif
+	return true;
+}
+
+void sound_pcm_page_profile_read_reset(uint32_t *rom_mapped_pages)
+{
+#ifdef __PSP__
+	if (rom_mapped_pages)
+		*rom_mapped_pages = profile_pcm_pages_mapped;
+	profile_pcm_pages_mapped = 0;
+#else
+	if (rom_mapped_pages)
+		*rom_mapped_pages = 0;
+#endif
 }

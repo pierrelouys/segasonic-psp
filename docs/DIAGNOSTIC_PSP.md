@@ -13,7 +13,7 @@ This intentionally exposes actual renderer throughput instead of hiding it behin
 - per-emulated-frame sprite clear/draw, tile layers, pixel mixer and residual video overhead;
 - game-frame handler, mode dispatcher, object loop, sprite list, queued text, interrupts, input polling, and remaining CPU time;
 - texture upload, SDL presentation, total present cost;
-- audio chip flush, resample/queue, frame wait;
+- audio chip flush, software mix, native PSP output-submission time, frame wait;
 - sprite pager loads, evictions, and read+LZ4 time;
 - CPU clock (333 MHz / bus 166 MHz) and PSP's zero worker threads.
 
@@ -59,5 +59,15 @@ threads. It also does not reduce resolution or deliberately omit game frames or 
 ## Build/test status
 
 The project is configured for Release (`-O3`). Native and host PSP-conditional runtime/game builds can be used for
-regression checks. A true EBOOT.PBP build and actual PSP timing require the PSP SDK and SDL2-for-PSP toolchain; host
+regression checks. The native audio backend's host regression test is `tests/test_psp_audio.sh`. A true EBOOT.PBP
+build and actual PSP timing require the PSP SDK, SDL2-for-PSP frontend libraries, and native sceAudio; host
 measurements are not substitutes for the device result.
+
+
+## V7 render-path counters
+
+V7 adds `decoded tilemap-page cache` hit/miss counts and (as of V22) lazy 16x16 cell-decode counts. V22 retains up to eight packed pages (~536 KiB including per-cell state), requires at least four slots for the concurrent four-page working set, and safely falls back to the reference decoder if allocation fails. A map-word write invalidates only its own cell; writes to global tilemap-register words at 0xFF80-0xFFFF within page 127 invalidate every cell; the NBG3 scroll-X register at 0xFF95 invalidates only NBG3; ordinary data writes elsewhere in page 127 invalidate only their own cell. The cell-decode counter replaces the old whole-page rebuild counter. The report also includes
+`opaque sprite-free mixer rows` as a count and percentage. A low cache hit rate or high cell-decode count means the workload is not reusing decoded cells. A low opaque-row percentage means the
+scene is frequently using sprites, blending, offsets, or transparent top layers, and therefore
+will not benefit much from the whole-row compositor bypass. These counters supplement rather than
+replace the existing layer/mixer wall-time measurements.

@@ -34,6 +34,8 @@ extern "C" {
 
 #define S32_PCM_CHANNELS           8
 #define S32_PCM_MEMORY_SIZE        0x10000
+#define S32_PCM_PAGE_SIZE          0x100
+#define S32_PCM_PAGE_COUNT         (S32_PCM_MEMORY_SIZE / S32_PCM_PAGE_SIZE)
 #define S32_PCM_CLOCKS_PER_SAMPLE  384
 
 typedef struct s32_pcm_channel
@@ -49,7 +51,8 @@ typedef struct s32_pcm_channel
 
 typedef struct s32_pcm
 {
-	uint8_t *memory;                /* the wave memory, 64 KB: not the chip's, the board's */
+	uint8_t *memory;                /* backing wave RAM, 64 KB */
+	const uint8_t *pages[S32_PCM_PAGE_COUNT]; /* ROM-backed pages or their writable RAM backing */
 	s32_pcm_channel channels[S32_PCM_CHANNELS];
 	uint8_t channel_bank;           /* the channel registers 0-6 write to */
 	uint16_t wave_bank;             /* the 4 KB of the wave memory the host reaches */
@@ -64,6 +67,8 @@ void s32_pcm_write(s32_pcm *chip, int offset, uint8_t data);
 /* The host's window on the wave memory: offsets 0-0xFFF in the bank the control register picked */
 uint8_t s32_pcm_memory_read(const s32_pcm *chip, int offset);
 void s32_pcm_memory_write(s32_pcm *chip, int offset, uint8_t data);
+/* Map one aligned 256-byte page in the currently selected 4 KB window; later writes copy it to RAM. */
+int s32_pcm_memory_map_page(s32_pcm *chip, int offset, const uint8_t *source);
 
 /* The next sample: left and right, the channels' sum cut to 10 bits (the low 6 cleared) and held to
    the 16-bit range */

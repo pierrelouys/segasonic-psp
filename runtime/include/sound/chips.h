@@ -31,8 +31,10 @@ void sound_chips_attach(void);
 void sound_cpu_attach(void);
 /* PSP diagnostic counters, read and reset once per reporting window. */
 void sound_cpu_profile_read_reset(uint64_t *blocks, uint64_t *main_loops);
+void sound_pcm_page_profile_read_reset(uint32_t *rom_mapped_pages);
 
 /* The YM3438 timers due by 'time' run out (sound_cpu.c calls it where a block starts) */
+extern uint64_t sound_chips_next_timer;
 void sound_chips_timers_due(uint64_t time);
 
 /* The frame ends at 'time': the samples that start before it are the frame's */
