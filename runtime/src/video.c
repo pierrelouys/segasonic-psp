@@ -375,6 +375,10 @@ static bool tile_page_cache_attempted;
 static uint32_t tile_page_age;
 static uint64_t tile_page_hits, tile_page_misses;
 static volatile uint32_t tile_page_cell_decodes;
+/* Number of LRU slots which currently retain each physical VRAM page. This lets
+   unrelated writes bypass the cache spinlock without missing an inactive mapped
+   page that may become visible again later. */
+static volatile uint8_t tile_page_cached_refs[128];
 static volatile int tile_page_lock_word;
 
 static void tile_page_lock(void)
@@ -493,10 +497,15 @@ static tile_page_cache *tile_page_pixels(int page, int bank)
 			oldest = entry;
 	}
 	++tile_page_misses;
+	if (oldest->valid && oldest->page >= 0 && oldest->page < 128 &&
+		tile_page_cached_refs[oldest->page] != 0)
+		tile_page_cached_refs[oldest->page]--;
 	oldest->page = page;
 	oldest->bank = bank;
 	oldest->age = ++tile_page_age;
 	oldest->valid = true;
+	if (page >= 0 && page < 128 && tile_page_cached_refs[page] != UINT8_MAX)
+		tile_page_cached_refs[page]++;
 	memset((void *)oldest->cell_state, 0, sizeof(oldest->cell_state));
 	tile_page_unlock();
 	return oldest;
@@ -665,9 +674,14 @@ static uint16_t tile_page_pixel(tile_page_cache *entry, int y, int x)
    registers, so writes there conservatively invalidate every decoded cell in that page. */
 static void invalidate_tile_page_cells(unsigned page, unsigned cell, bool whole_page)
 {
-	if (!tile_pages)
+	if (!tile_pages || page >= 128u || tile_page_cached_refs[page] == 0)
 		return;
 	tile_page_lock();
+	if (tile_page_cached_refs[page] == 0)
+	{
+		tile_page_unlock();
+		return;
+	}
 	for (int i = 0; i < tile_page_cache_slots; i++)
 		if (tile_pages[i].valid && tile_pages[i].page == (int)page)
 		{
@@ -2946,6 +2960,18 @@ typedef struct psp_vram_hot_word
 #define PSP_VRAM_HOT_WORD_PROBES 4
 static psp_vram_hot_word psp_vram_hot_words[PSP_VRAM_HOT_WORD_COUNT];
 static uint64_t psp_vram_layer_invalidations[LAYERS];
+static uint64_t psp_vram_layer_register_invalidations[LAYERS];
+static uint64_t psp_vram_layer_memory_invalidations[LAYERS];
+/* Tilemap-chip registers are written as ordinary VRAM words, but the display
+   samples their final values once per frame. Games commonly program temporary
+   zoom/scroll/window values and restore them before the next display latch.
+   Invalidating on each intermediate bus write needlessly rerasterizes full
+   layers. Compare the 128 register words at the frame boundary instead. */
+#define PSP_VIDEO_REGISTER_WORDS 128u
+static uint16_t psp_video_register_snapshot[PSP_VIDEO_REGISTER_WORDS];
+static bool psp_video_register_snapshot_valid;
+static uint64_t psp_video_register_writes_seen;
+static uint64_t psp_video_register_words_committed;
 
 static void psp_vram_record_write(uint32_t word_index, uint16_t value)
 {
@@ -3099,6 +3125,53 @@ static uint32_t psp_video_register_dependencies(uint32_t reg, uint16_t changed)
 	else
 		mask = (1u << LAYERS) - 1u; /* unknown/reserved register: conservative fallback */
 	return mask;
+}
+
+/* Commit tilemap-chip register dependencies once, using the state that the
+   video hardware will actually observe for this frame. This collapses repeated
+   intermediate writes (including write-then-restore sequences) into at most one
+   invalidation per affected layer and avoids rerendering a layer for a register
+   value that did not survive until the display latch. */
+static void psp_video_commit_register_changes(void)
+{
+	if (!psp_video_register_snapshot_valid)
+	{
+		for (unsigned index = 0; index < PSP_VIDEO_REGISTER_WORDS; index++)
+			psp_video_register_snapshot[index] = video_word(0xff80u + index);
+		psp_video_register_snapshot_valid = true;
+		return;
+	}
+
+	for (unsigned index = 0; index < PSP_VIDEO_REGISTER_WORDS; index++)
+	{
+		const uint16_t current = video_word(0xff80u + index);
+		const uint16_t previous = psp_video_register_snapshot[index];
+		if (current != previous)
+		{
+			const uint32_t reg = index * 2u;
+			const uint32_t dependency_mask = psp_video_register_dependencies(reg,
+				(uint16_t)(previous ^ current));
+			psp_video_register_words_committed++;
+			for (int layer = 0; layer < LAYERS; layer++)
+				if (dependency_mask & (1u << layer))
+				{
+					psp_vram_layer_invalidations[layer]++;
+					psp_vram_layer_register_invalidations[layer]++;
+					if (++layer_raster_vram_epoch[layer] == 0)
+						layer_raster_vram_epoch[layer] = 1;
+				}
+			/* A changed text control can relocate the map/character RAM or flip
+			   the complete text plane. Rebuild usage and force every text row. */
+			if (dependency_mask & (1u << LAYER_TEXT))
+			{
+				if (reg == 0x5cu)
+					psp_video_rebuild_text_character_usage();
+				memset(layer_raster_dirty_rows[LAYER_TEXT], 1,
+					sizeof(layer_raster_dirty_rows[LAYER_TEXT]));
+			}
+			psp_video_register_snapshot[index] = current;
+		}
+	}
 }
 #endif
 
@@ -3492,6 +3565,9 @@ void s32_video_draw_frame(void)
 	video.visible.right = width - 1;
 	video.visible.top = 0;
 	video.visible.bottom = HEIGHT - 1;
+#ifdef __PSP__
+	psp_video_commit_register_changes();
+#endif
 
 	/* the I/O chip's CNT1 output turns the display on */
 	if (!bit(s32_board.io_cnt, 1))
@@ -3807,11 +3883,10 @@ void s32_video_vram_changed(uint32_t word_index, uint16_t old_value, uint16_t ne
 	   of page 127 is ordinary video RAM, including the last text-map rows. */
 	if (register_page)
 	{
-		const uint32_t reg = ((word_index & 0xffffu) - 0xff80u) * 2u;
-		const uint32_t dependency_mask = psp_video_register_dependencies(reg,
-			(uint16_t)(old_value ^ new_value));
-		for (int layer = 0; layer < LAYERS; layer++)
-			dirty[layer] = (dependency_mask & (1u << layer)) != 0;
+		/* Do not invalidate on the bus write itself. The renderer consumes the
+		   final register image at the next display latch; intermediate values in
+		   this frame are not visible and are coalesced there. */
+		psp_video_register_writes_seen++;
 	}
 	else
 	{
@@ -3821,7 +3896,9 @@ void s32_video_vram_changed(uint32_t word_index, uint16_t old_value, uint16_t ne
 			pages_of(number, pages);
 			for (int p = 0; p < 4; p++)
 				if (pages[p] == page)
+				{
 					dirty[LAYER_NBG0 + number] = true;
+				}
 		}
 		{
 			const uint16_t text = video_register(0x5c);
@@ -3861,26 +3938,25 @@ void s32_video_vram_changed(uint32_t word_index, uint16_t old_value, uint16_t ne
 			}
 		}
 	}
-	if (dirty[LAYER_TEXT] && register_page)
-	{
-		const uint32_t reg = ((word_index & 0xffffu) - 0xff80u) * 2u;
-		if (reg == 0x5cu) psp_video_rebuild_text_character_usage();
-		memset(layer_raster_dirty_rows[LAYER_TEXT], 1, sizeof(layer_raster_dirty_rows[LAYER_TEXT]));
-	}
 	for (int layer = 0; layer < LAYERS; layer++)
 		if (dirty[layer])
 		{
 			psp_vram_layer_invalidations[layer]++;
+			psp_vram_layer_memory_invalidations[layer]++;
 			if (++layer_raster_vram_epoch[layer] == 0)
 				layer_raster_vram_epoch[layer] = 1;
 		}
+	/* A page may remain in the LRU after its tilemap stops selecting it. Keep
+	   that inactive copy coherent too, or it will reappear stale when remapped.
+	   The per-page refcount makes writes to uncached pages a lock-free return. */
 	if (!register_page)
 		invalidate_tile_page_cells((unsigned)page, word_index & 0x1ffu, false);
 }
 
 void s32_video_vram_diagnostics_read_reset(uint16_t words[S32_VIDEO_VRAM_DIAG_TOP],
 	uint16_t values[S32_VIDEO_VRAM_DIAG_TOP], uint32_t writes[S32_VIDEO_VRAM_DIAG_TOP],
-	uint64_t invalidations[8])
+	uint64_t invalidations[8], uint64_t register_invalidations[8],
+	uint64_t memory_invalidations[8], uint64_t *register_writes, uint64_t *register_changes)
 {
 	bool copied[PSP_VRAM_HOT_WORD_COUNT] = { false };
 	for (int out = 0; out < S32_VIDEO_VRAM_DIAG_TOP; out++)
@@ -3904,8 +3980,20 @@ void s32_video_vram_diagnostics_read_reset(uint16_t words[S32_VIDEO_VRAM_DIAG_TO
 	}
 	if (invalidations)
 		memcpy(invalidations, psp_vram_layer_invalidations, sizeof(psp_vram_layer_invalidations));
+	if (register_invalidations)
+		memcpy(register_invalidations, psp_vram_layer_register_invalidations,
+			sizeof(psp_vram_layer_register_invalidations));
+	if (memory_invalidations)
+		memcpy(memory_invalidations, psp_vram_layer_memory_invalidations,
+			sizeof(psp_vram_layer_memory_invalidations));
 	memset(psp_vram_hot_words, 0, sizeof(psp_vram_hot_words));
 	memset(psp_vram_layer_invalidations, 0, sizeof(psp_vram_layer_invalidations));
+	memset(psp_vram_layer_register_invalidations, 0, sizeof(psp_vram_layer_register_invalidations));
+	memset(psp_vram_layer_memory_invalidations, 0, sizeof(psp_vram_layer_memory_invalidations));
+	if (register_writes) *register_writes = psp_video_register_writes_seen;
+	if (register_changes) *register_changes = psp_video_register_words_committed;
+	psp_video_register_writes_seen = 0;
+	psp_video_register_words_committed = 0;
 }
 
 void s32_video_tile_page_cache_read_reset(uint64_t *hits, uint64_t *misses, uint64_t *builds)
@@ -3966,6 +4054,7 @@ void s32_video_init(const uint8_t *tiles, size_t tiles_size, const uint8_t *spri
 	tile_pages = NULL;
 	tile_page_cache_attempted = false;
 	tile_page_cache_slots = 0;
+	memset((void *)tile_page_cached_refs, 0, sizeof(tile_page_cached_refs));
 	tile_page_age = 0;
 	tile_page_lock_word = 0;
 	tile_page_hits = tile_page_misses = tile_page_cell_decodes = 0;
@@ -3984,6 +4073,12 @@ void s32_video_init(const uint8_t *tiles, size_t tiles_size, const uint8_t *spri
 	memset(psp_text_character_row_users, 0, sizeof(psp_text_character_row_users));
 	memset(psp_vram_hot_words, 0, sizeof(psp_vram_hot_words));
 	memset(psp_vram_layer_invalidations, 0, sizeof(psp_vram_layer_invalidations));
+	memset(psp_vram_layer_register_invalidations, 0, sizeof(psp_vram_layer_register_invalidations));
+	memset(psp_vram_layer_memory_invalidations, 0, sizeof(psp_vram_layer_memory_invalidations));
+	memset(psp_video_register_snapshot, 0, sizeof(psp_video_register_snapshot));
+	psp_video_register_snapshot_valid = false;
+	psp_video_register_writes_seen = 0;
+	psp_video_register_words_committed = 0;
 	memset(layer_raster_cached_palette_epoch, 0, sizeof(layer_raster_cached_palette_epoch));
 	for (int i = 0; i < LAYERS; i++) gu_layer_palette_epoch[i] = 1;
 	for (int i = 0; i < 16; i++) gu_sprite_palette_epoch[i] = 1;

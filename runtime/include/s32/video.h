@@ -105,7 +105,8 @@ void s32_video_vram_changed(uint32_t word_index, uint16_t old_value, uint16_t ne
    the previous diagnostic interval.  Addresses are word offsets within video RAM. */
 void s32_video_vram_diagnostics_read_reset(uint16_t words[S32_VIDEO_VRAM_DIAG_TOP],
 	uint16_t values[S32_VIDEO_VRAM_DIAG_TOP], uint32_t writes[S32_VIDEO_VRAM_DIAG_TOP],
-	uint64_t invalidations[8]);
+	uint64_t invalidations[8], uint64_t register_invalidations[8],
+	uint64_t memory_invalidations[8], uint64_t *register_writes, uint64_t *register_changes);
 /* PSP tile cache counters: page hits/misses and lazy 16x16 cell decodes in the last interval. */
 void s32_video_tile_page_cache_read_reset(uint64_t *hits, uint64_t *misses, uint64_t *cell_decodes);
 bool s32_video_tile_page_cache_available(void);

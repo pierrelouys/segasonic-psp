@@ -3488,16 +3488,27 @@ static void log_pace(bool frame_made)
 				};
 				uint16_t words[S32_VIDEO_VRAM_DIAG_TOP], values[S32_VIDEO_VRAM_DIAG_TOP];
 				uint32_t writes[S32_VIDEO_VRAM_DIAG_TOP];
-				uint64_t invalidations[8];
-				s32_video_vram_diagnostics_read_reset(words, values, writes, invalidations);
+				uint64_t invalidations[8], register_invalidations[8], memory_invalidations[8];
+				uint64_t register_writes = 0, register_changes = 0;
+				s32_video_vram_diagnostics_read_reset(words, values, writes, invalidations,
+					register_invalidations, memory_invalidations, &register_writes, &register_changes);
 				fprintf(stderr, "  changed VRAM words (word offset:value/writes):");
 				for (int i = 0; i < S32_VIDEO_VRAM_DIAG_TOP; i++)
 					if (writes[i]) fprintf(stderr, " %04X:%04X/%u", words[i], values[i], writes[i]);
 				fputc('\n', stderr);
+				fprintf(stderr, "  tilemap register writes coalesced at frame latch: %llu bus writes, %llu final words changed\n",
+					(unsigned long long)register_writes, (unsigned long long)register_changes);
 				fprintf(stderr, "  VRAM writes invalidating layer rasters:");
 				for (int i = 0; i < 8; i++)
 					if (invalidations[i]) fprintf(stderr, " %s=%llu", layer_names[i],
 						(unsigned long long)invalidations[i]);
+				fputc('\n', stderr);
+				fprintf(stderr, "  layer invalidation sources (register/data):");
+				for (int i = 0; i < 8; i++)
+					if (register_invalidations[i] || memory_invalidations[i])
+						fprintf(stderr, " %s=%llu/%llu", layer_names[i],
+							(unsigned long long)register_invalidations[i],
+							(unsigned long long)memory_invalidations[i]);
 				fputc('\n', stderr);
 			}
 			{
