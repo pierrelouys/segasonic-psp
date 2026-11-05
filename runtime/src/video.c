@@ -190,12 +190,12 @@ static struct
 #ifdef __PSP__
 	uint16_t sprite_left[2][HEIGHT], sprite_right[2][HEIGHT]; /* conservative clipped x bounds per sprite row */
 	/* Native fallback layer buffers; when the GU layer targets are available the same
-	   rasterizers write directly into SDL's locked ABGR1555 texture memory. */
+	   rasterizers write into the PSP backend's persistent native layer targets. */
 	uint16_t *layer_storage[LAYERS]; /* allocate reference buffers only when the GE path is unavailable */
 	bool layers_precolored;
-	/* The PSP's SDL texture is BGR565. Keep the native output format so the mixer can write
+	/* The PSP's native presentation target is BGR565. Keep the output format so the mixer can write
 	   the final display pixels directly; RGB888 is expanded lazily only for pause/tools. */
-	uint16_t frame[HEIGHT][WIDTH];
+	uint16_t frame[HEIGHT][WIDTH] __attribute__((aligned(16)));
 	uint32_t *frame_rgb; /* lazy RGB888 buffer; normal PSP output is BGR565 */
 	bool frame_rgb_valid;
 #else
@@ -205,7 +205,7 @@ static struct
 } video;
 
 #ifdef __PSP__
-/* A successful GU frame writes directly into persistent SDL layer textures. Keeping
+/* A successful GU frame writes into persistent native layer buffers. Keeping
    eight full reference buffers in the PSP module's static data wastes 1.49 MiB of the
    small main-RAM heap on the normal path. Allocate only active software layers when
    direct targets are unavailable, then release them again after GU recovers. */
@@ -374,7 +374,11 @@ static tile_page_cache *tile_pages;
 static bool tile_page_cache_attempted;
 static uint32_t tile_page_age;
 static uint64_t tile_page_hits, tile_page_misses;
+#ifdef __PSP__
+static uint32_t tile_page_cell_decodes; /* game-thread-only profiler counter */
+#else
 static volatile uint32_t tile_page_cell_decodes;
+#endif
 /* Number of LRU slots which currently retain each physical VRAM page. This lets
    unrelated writes bypass the cache spinlock without missing an inactive mapped
    page that may become visible again later. */
@@ -466,7 +470,13 @@ static void decode_tile_cell(tile_page_cache *entry, unsigned cell_index)
 			out[7] = (uint8_t)((b7 << 4) | (b7 >> 4));
 		}
 	}
+	/* The PSP video path is single-threaded (worker count is zero); avoid an
+	   LL/SC atomic in this tile decode hot path. */
+#ifdef __PSP__
+	tile_page_cell_decodes++;
+#else
 	__sync_fetch_and_add(&tile_page_cell_decodes, 1);
+#endif
 }
 
 static tile_page_cache *tile_page_pixels(int page, int bank)
@@ -1876,13 +1886,13 @@ static inline uint32_t sprite_graphics_next(sprite_graphics_reader *reader)
    zoom. The first and last pen of a word are transparent at all ones (unless the sprite is opaque),
    and a word that ends with them ends the row. */
 #ifdef __PSP__
-/* PSP's MIPS32 toolchain has no __sync_fetch_and_add_8 runtime helper. Keep the
-   concurrent diagnostics naturally atomic at 32 bits; the public profiler API
-   widens snapshots to uint64_t, so callers and output formatting stay unchanged. */
-static volatile uint32_t sprite_unity_rows;
-static volatile uint32_t sprite_generic_rows;
-static volatile uint32_t sprite_direct_fast_rows;
-static volatile uint32_t sprite_indirect_fast_rows;
+/* PSP video runs with no row worker threads, so these game-thread-only counters
+   need neither LL/SC atomics nor volatile loads/stores. The profiler API widens
+   snapshots to uint64_t, so callers and log formatting stay unchanged. */
+static uint32_t sprite_unity_rows;
+static uint32_t sprite_generic_rows;
+static uint32_t sprite_direct_fast_rows;
+static uint32_t sprite_indirect_fast_rows;
 
 void s32_video_sprite_row_paths_read_reset(uint64_t *unity_rows, uint64_t *generic_rows)
 {
@@ -1922,12 +1932,12 @@ static void draw_sprite_row(const sprite_drawing *sprite, bool from_ram, uint32_
 {
 #ifdef __PSP__
 	if (!sprite->outside_row && x_zoom == 0x10000)
-		__sync_fetch_and_add(&sprite_unity_rows, 1u);
+		sprite_unity_rows++;
 	else if (sprite->outside_row || sprite->indirect || sprite->shadow ||
 		x_zoom == 0x10000 || x < sprite->inside->left ||
 		x > sprite->inside->right || x_end - x_delta < sprite->inside->left ||
 		x_end - x_delta > sprite->inside->right)
-		__sync_fetch_and_add(&sprite_generic_rows, 1u);
+		sprite_generic_rows++;
 #endif
 	const int bits = sprite->bits8 ? 8 : 4;
 	const int pens = 32 / bits;
@@ -1952,7 +1962,7 @@ static void draw_sprite_row(const sprite_drawing *sprite, bool from_ram, uint32_
 				last_x >= sprite->inside->left && last_x <= sprite->inside->right)
 			{
 #ifdef __PSP__
-				__sync_fetch_and_add(&sprite_indirect_fast_rows, 1u);
+				sprite_indirect_fast_rows++;
 #endif
 				/* Resolve the small indirect CLUT once per row, not once per pen.
 				   4bpp uses 16 entries; 8bpp uses the same 16 high-nibble banks
@@ -2063,7 +2073,7 @@ static void draw_sprite_row(const sprite_drawing *sprite, bool from_ram, uint32_
 				last_x >= sprite->inside->left && last_x <= sprite->inside->right)
 			{
 #ifdef __PSP__
-				__sync_fetch_and_add(&sprite_direct_fast_rows, 1u);
+				sprite_direct_fast_rows++;
 #endif
 				const int count = x_delta > 0 ? x_end - x : x - x_end;
 				const int color = sprite->color;
@@ -2233,7 +2243,7 @@ static void draw_sprite_row(const sprite_drawing *sprite, bool from_ram, uint32_
 			const int color = sprite->color;
 			uint16_t *const row = sprite->row;
 			sprite_graphics_reader_init(&reader, from_ram, bank, address);
-			__sync_fetch_and_add(&sprite_direct_fast_rows, 1u);
+			sprite_direct_fast_rows++;
 			while (x != x_end)
 			{
 				const uint32_t word = sprite_graphics_next(&reader);
@@ -3686,7 +3696,7 @@ void s32_video_draw_frame(void)
 				layer_raster_cache_miss_reasons[S32_VIDEO_LAYER_CACHE_MISS_FIRST]++;
 
 			/* Lock only the layers that actually need rasterization. Cached clean
-			   layers continue pointing at their persistent SDL/GE textures. */
+			   layers continue pointing at their persistent native GE source buffers. */
 			if (targets_supported && raster_mask != 0 &&
 				gu_layer_targets_lock(targets, target_strides, (uint32_t)raster_mask,
 					gu_layer_targets_userdata))
@@ -3787,9 +3797,8 @@ void s32_video_draw_frame(void)
 		}
 		else
 			drawn = drawn_mask;
-		/* PSP SDL streaming texture memory is persistent until the texture is destroyed.
-		   On a cache hit we reuse its unlocked pixels and GE texture directly, avoiding both
-		   tile rasterization and the backend's full data-cache writeback on every lock. */
+		/* PSP native layer buffers persist until renderer shutdown. On a cache hit we reuse
+		   their unlocked pixels directly, avoiding both tile rasterization and buffer writes. */
 #else
 		drawn = draw_layers(layer_mask);
 #endif

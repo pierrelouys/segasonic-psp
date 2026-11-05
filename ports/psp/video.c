@@ -1,0 +1,644 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#include "video.h"
+#include "presentation.h"
+
+#include <stdio.h>
+
+#ifdef __PSP__
+#include <pspdisplay.h>
+#include <pspge.h>
+#include <pspgu.h>
+#include <pspkernel.h>
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#define PSP_GU_LIST_WORDS (16u * 1024u)
+
+static unsigned int gu_list[PSP_GU_LIST_WORDS] __attribute__((aligned(16)));
+static void *frame_buffers[3];
+static void *front_buffer_offset;
+static void *draw_buffer_offset;
+static void *spare_buffer_offset;
+static void *pending_buffer_offset;
+static void *composition_target_offset;
+static uint32_t pending_vblank_count;
+static bool pending_buffer_valid;
+static bool initialized;
+static unsigned display_fps;
+static uint32_t last_vblank_count;
+/* PSP GU texture dimensions must be powers of two. The source is copied row-wise
+   without scaling into this 512x256 PSM_5650 texture; the GE performs all fitting. */
+#define PSP_FRAME_TEXTURE_WIDTH 512
+#define PSP_FRAME_TEXTURE_HEIGHT 256
+static uint16_t frame_texture[PSP_FRAME_TEXTURE_WIDTH * PSP_FRAME_TEXTURE_HEIGHT]
+    __attribute__((aligned(64)));
+typedef struct s32_psp_textured_vertex
+{
+    float u, v;
+    float x, y, z;
+} s32_psp_textured_vertex;
+static bool composition_active;
+static s32_psp_fit_rect composition_fit;
+static int composition_crop_x;
+static int composition_picture_width;
+static int composition_fps;
+static const uint16_t *bound_abgr1555_pixels;
+static int bound_abgr1555_width, bound_abgr1555_height;
+
+static void *absolute_framebuffer_address(void *offset)
+{
+    return (void *)((uintptr_t)sceGeEdramGetAddr() + (uintptr_t)offset);
+}
+
+static bool wait_next_vblank(uint32_t *vcount)
+{
+    const uint32_t before = (uint32_t)sceDisplayGetVcount();
+    uint32_t after = before;
+
+    /* Some firmware/API paths can return immediately when called while the
+       LCD is already in VBlank. Require the counter to advance, not just the
+       wait call to return. */
+    do
+    {
+        if (sceDisplayWaitVblankStart() < 0)
+            return false;
+        after = (uint32_t)sceDisplayGetVcount();
+    } while (after == before);
+
+    if (vcount)
+        *vcount = after;
+    return true;
+}
+
+static void *other_free_buffer(void *front, void *draw)
+{
+    for (unsigned i = 0; i < 3; i++)
+        if (frame_buffers[i] != front && frame_buffers[i] != draw)
+            return frame_buffers[i];
+    return NULL;
+}
+
+/* Queue the completed buffer for the next VBlank and choose a safe target for
+   the next frame. With three buffers, we can render while the current front
+   buffer is scanned out and a newer frame is pending. If a VBlank races the
+   SetFrameBuf call, wait one refresh to remove any ambiguity before reusing
+   the old buffer. */
+static bool schedule_completed_buffer(void)
+{
+    void *completed = draw_buffer_offset;
+    void *reusable;
+    const uint32_t before = (uint32_t)sceDisplayGetVcount();
+    uint32_t after;
+    int result;
+
+    if (pending_buffer_valid)
+    {
+        if (before != pending_vblank_count)
+        {
+            /* Previous pending buffer is now the active front; old front is free. */
+            reusable = front_buffer_offset;
+            front_buffer_offset = pending_buffer_offset;
+        }
+        else
+        {
+            /* Previous pending swap has not latched and will be superseded. */
+            reusable = pending_buffer_offset;
+        }
+    }
+    else
+    {
+        reusable = spare_buffer_offset;
+    }
+
+    result = sceDisplaySetFrameBuf(absolute_framebuffer_address(completed),
+        S32_PSP_FRAMEBUFFER_STRIDE, PSP_DISPLAY_PIXEL_FORMAT_565,
+        PSP_DISPLAY_SETBUF_NEXTVSYNC);
+    if (result < 0)
+        return false;
+
+    after = (uint32_t)sceDisplayGetVcount();
+    if (after != before)
+    {
+        /* The VBlank landed during SetFrameBuf: wait for one definitely-after
+           request before using a buffer whose previous role was ambiguous. */
+        if (!wait_next_vblank(&after))
+            return false;
+        front_buffer_offset = completed;
+        draw_buffer_offset = reusable;
+        spare_buffer_offset = other_free_buffer(front_buffer_offset,
+            draw_buffer_offset);
+        pending_buffer_offset = NULL;
+        pending_buffer_valid = false;
+        pending_vblank_count = (uint32_t)sceDisplayGetVcount();
+    }
+    else
+    {
+        pending_buffer_offset = completed;
+        pending_vblank_count = after;
+        pending_buffer_valid = true;
+        draw_buffer_offset = reusable;
+        spare_buffer_offset = NULL;
+    }
+    return true;
+}
+
+static bool finish_list(void)
+{
+    const int finish_result = sceGuFinish();
+    const int sync_result = sceGuSync(0, 0);
+    return finish_result >= 0 && sync_result >= 0;
+}
+
+int s32_psp_video_init(void)
+{
+    int result;
+    if (initialized)
+        return 0;
+
+    /* Refuse to take over a GU instance owned by another subsystem. The PSP
+       startup path does not initialize SDL video, so a live GU here is a bug. */
+    if (guGetInit())
+        return -1;
+
+    result = sceDisplaySetMode(PSP_DISPLAY_MODE_LCD,
+        S32_PSP_SCREEN_WIDTH, S32_PSP_SCREEN_HEIGHT);
+    if (result < 0)
+        return result;
+
+    result = sceGuInit();
+    if (result < 0)
+        return result;
+
+    frame_buffers[0] = guGetStaticVramBuffer(
+        S32_PSP_FRAMEBUFFER_STRIDE, S32_PSP_SCREEN_HEIGHT, GU_PSM_5650);
+    frame_buffers[1] = guGetStaticVramBuffer(
+        S32_PSP_FRAMEBUFFER_STRIDE, S32_PSP_SCREEN_HEIGHT, GU_PSM_5650);
+    frame_buffers[2] = guGetStaticVramBuffer(
+        S32_PSP_FRAMEBUFFER_STRIDE, S32_PSP_SCREEN_HEIGHT, GU_PSM_5650);
+    /* Keep the original mixer resolution in one native GE render target. This
+       preserves its blend/order semantics and lets the GE scale exactly once. */
+    composition_target_offset = guGetStaticVramBuffer(512, 256, GU_PSM_5650);
+    /* The first EDRAM allocation may legitimately have offset zero. Validate
+       all subsequent offsets and ensure the four allocations are distinct. */
+    if (!frame_buffers[1] || !frame_buffers[2] || !composition_target_offset ||
+        frame_buffers[0] == frame_buffers[1] ||
+        frame_buffers[0] == frame_buffers[2] ||
+        frame_buffers[1] == frame_buffers[2] ||
+        composition_target_offset == frame_buffers[0] ||
+        composition_target_offset == frame_buffers[1] ||
+        composition_target_offset == frame_buffers[2] || !sceGeEdramGetAddr())
+    {
+        sceGuTerm();
+        memset(frame_buffers, 0, sizeof(frame_buffers));
+        return -1;
+    }
+    front_buffer_offset = frame_buffers[0];
+    draw_buffer_offset = frame_buffers[1];
+    spare_buffer_offset = frame_buffers[2];
+    pending_buffer_offset = NULL;
+    pending_vblank_count = 0;
+    pending_buffer_valid = false;
+
+    result = sceGuStart(GU_DIRECT, gu_list);
+    if (result < 0)
+    {
+        sceGuTerm();
+        memset(frame_buffers, 0, sizeof(frame_buffers));
+        return result;
+    }
+    sceGuDrawBuffer(GU_PSM_5650, draw_buffer_offset, S32_PSP_FRAMEBUFFER_STRIDE);
+    sceGuDispBuffer(S32_PSP_SCREEN_WIDTH, S32_PSP_SCREEN_HEIGHT,
+        front_buffer_offset, S32_PSP_FRAMEBUFFER_STRIDE);
+    sceGuOffset(2048 - S32_PSP_SCREEN_WIDTH / 2,
+        2048 - S32_PSP_SCREEN_HEIGHT / 2);
+    sceGuViewport(2048, 2048, S32_PSP_SCREEN_WIDTH, S32_PSP_SCREEN_HEIGHT);
+    sceGuScissor(0, 0, S32_PSP_SCREEN_WIDTH, S32_PSP_SCREEN_HEIGHT);
+    sceGuEnable(GU_SCISSOR_TEST);
+    sceGuDisable(GU_DEPTH_TEST);
+    sceGuDisable(GU_TEXTURE_2D);
+    sceGuClearColor(0xff000000u);
+    /* Clear all three buffers before enabling scanout. DrawBufferList changes
+       the active GE target without altering the GU swap bookkeeping. */
+    for (unsigned i = 0; i < 3; i++)
+    {
+        sceGuDrawBufferList(GU_PSM_5650, frame_buffers[i],
+            S32_PSP_FRAMEBUFFER_STRIDE);
+        sceGuClear(GU_COLOR_BUFFER_BIT);
+    }
+    sceGuDrawBufferList(GU_PSM_5650, composition_target_offset, 512);
+    sceGuScissor(0, 0, 512, 256);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
+    sceGuDrawBufferList(GU_PSM_5650, draw_buffer_offset, S32_PSP_FRAMEBUFFER_STRIDE);
+    if (!finish_list())
+    {
+        sceGuTerm();
+        memset(frame_buffers, 0, sizeof(frame_buffers));
+        return -1;
+    }
+
+    /* Set the initially cleared front buffer and wait once at startup before
+       enabling the panel. Runtime swaps are asynchronous and triple-buffered. */
+    result = sceDisplaySetFrameBuf(absolute_framebuffer_address(front_buffer_offset),
+        S32_PSP_FRAMEBUFFER_STRIDE, PSP_DISPLAY_PIXEL_FORMAT_565,
+        PSP_DISPLAY_SETBUF_NEXTVSYNC);
+    if (result < 0 || !wait_next_vblank(&last_vblank_count))
+    {
+        sceGuTerm();
+        memset(frame_buffers, 0, sizeof(frame_buffers));
+        return result < 0 ? result : -1;
+    }
+    result = sceGuDisplay(GU_TRUE);
+    if (result < 0)
+    {
+        sceGuTerm();
+        memset(frame_buffers, 0, sizeof(frame_buffers));
+        return result;
+    }
+    composition_active = false;
+    initialized = true;
+    return 0;
+}
+
+void s32_psp_video_shutdown(void)
+{
+    if (!initialized)
+        return;
+    sceGuDisplay(GU_FALSE);
+    sceGuSync(0, 0);
+    sceGuTerm();
+    initialized = false;
+    memset(frame_buffers, 0, sizeof(frame_buffers));
+    front_buffer_offset = draw_buffer_offset = spare_buffer_offset = NULL;
+    pending_buffer_offset = NULL;
+    composition_target_offset = NULL;
+    pending_buffer_valid = false;
+    pending_vblank_count = 0;
+    last_vblank_count = 0;
+    composition_active = false;
+}
+
+bool s32_psp_video_is_initialized(void)
+{
+    return initialized;
+}
+
+static void draw_fps_overlay(void)
+{
+    static const char characters[] = "0123456789FPS ";
+    static const uint8_t glyphs[14][7] = {
+        { 0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e },
+        { 0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e },
+        { 0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f },
+        { 0x1e, 0x01, 0x01, 0x0e, 0x01, 0x01, 0x1e },
+        { 0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02 },
+        { 0x1f, 0x10, 0x10, 0x1e, 0x01, 0x01, 0x1e },
+        { 0x0e, 0x10, 0x10, 0x1e, 0x11, 0x11, 0x0e },
+        { 0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08 },
+        { 0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e },
+        { 0x0e, 0x11, 0x11, 0x0f, 0x01, 0x01, 0x0e },
+        { 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10 },
+        { 0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10 },
+        { 0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e },
+        { 0, 0, 0, 0, 0, 0, 0 }
+    };
+    typedef struct { float x, y, z; } vertex;
+    vertex *rectangles = (vertex *)sceGuGetMemory(sizeof(vertex) * 2u * (1u + 7u * 35u));
+    char label[8];
+    /* Match the old SDL HUD: fixed-size 2x glyphs in output coordinates,
+       anchored to the LCD's top-right rather than scaled with the game image. */
+    const float scale = S32_PSP_SCREEN_HEIGHT >= 224 ? 2.0f : 1.0f;
+    const float bgw = 90.0f;
+    const float bgh = 22.0f;
+    const float bgx = (float)S32_PSP_SCREEN_WIDTH - bgw - 6.0f;
+    const float bgy = 6.0f;
+    unsigned count = 0;
+    if (!rectangles) return;
+    const float glyph_x = bgx + 4.0f;
+    const float glyph_y = bgy + 4.0f;
+    snprintf(label, sizeof(label), "FPS %3u", (unsigned)composition_fps);
+#define ADD_RECT(x0,y0,x1,y1) do { \
+    rectangles[count++] = (vertex){(x0),(y0),0.0f}; \
+    rectangles[count++] = (vertex){(x1),(y1),0.0f}; \
+} while (0)
+    sceGuDisable(GU_TEXTURE_2D);
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+    sceGuColor(GU_RGBA(0, 0, 0, 200));
+    ADD_RECT(bgx, bgy, bgx + bgw, bgy + bgh);
+    sceGuDrawArray(GU_SPRITES, GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+        count, NULL, rectangles);
+    const unsigned glyph_vertex_start = count;
+    for (int c = 0; c < 7; c++)
+    {
+        const char *found = strchr(characters, label[c]);
+        const unsigned gi = found ? (unsigned)(found - characters) : 13u;
+        for (int gy = 0; gy < 7; gy++)
+            for (int gx = 0; gx < 5; gx++)
+                if (glyphs[gi][gy] & (1u << (4 - gx)))
+                {
+                    const float x0 = glyph_x + (float)(c * 6 + gx) * scale;
+                    const float y0 = glyph_y + (float)gy * scale;
+                    ADD_RECT(x0, y0, x0 + scale, y0 + scale);
+                }
+    }
+    sceGuColor(GU_RGBA(255, 255, 255, 255));
+    if (count > glyph_vertex_start)
+        sceGuDrawArray(GU_SPRITES, GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+            count - glyph_vertex_start, NULL, rectangles + glyph_vertex_start);
+    sceGuEnable(GU_TEXTURE_2D);
+#undef ADD_RECT
+}
+
+static bool set_composition_geometry(int source_width, int picture_width);
+
+bool s32_psp_video_begin_composition(int source_width, int picture_width)
+{
+    if (!initialized || composition_active || !composition_target_offset ||
+        !set_composition_geometry(source_width, picture_width))
+        return false;
+    if (sceGuStart(GU_DIRECT, gu_list) < 0)
+        return false;
+    sceGuDrawBufferList(GU_PSM_5650, composition_target_offset, 512);
+    bound_abgr1555_pixels = NULL;
+    sceGuClearColor(0xff000000u);
+    sceGuScissor(0, 0, 512, 256);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
+    sceGuDisable(GU_DEPTH_TEST);
+    sceGuEnable(GU_SCISSOR_TEST);
+    sceGuScissor(0, 0, source_width, 224);
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+    sceGuEnable(GU_TEXTURE_2D);
+    composition_active = true;
+    return true;
+}
+
+bool s32_psp_video_draw_abgr1555(const uint16_t *pixels,
+    int width, int height, int storage_width, int storage_height, bool texture_dirty,
+    int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, unsigned alpha)
+{
+    s32_psp_textured_vertex *vertices;
+    if (!composition_active || !pixels || width <= 0 || height <= 0 ||
+        storage_width < width || storage_height < height ||
+        sx < 0 || sy < 0 || sw <= 0 || sh <= 0 ||
+        sx + sw > width || sy + sh > height || dw <= 0 || dh <= 0)
+        return false;
+    /* Each submission gets immutable vertices from the current GU display-list
+       arena. Stack vertices would be overwritten before the GE consumed the list. */
+    vertices = (s32_psp_textured_vertex *)sceGuGetMemory(sizeof(*vertices) * 2u);
+    if (!vertices) return false;
+    /* Consecutive sprite groups can share a pair atlas. Avoid re-emitting texture
+       state and flushing the GE texture cache when the same immutable source is
+       submitted again within this list. CPU writes are completed before begin. */
+    if (bound_abgr1555_pixels != pixels || bound_abgr1555_width != storage_width ||
+        bound_abgr1555_height != storage_height || texture_dirty)
+    {
+        sceGuTexMode(GU_PSM_5551, 0, 0, GU_FALSE);
+        sceGuTexImage(0, storage_width, storage_height, storage_width, pixels);
+        sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+        sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+        sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+        if (texture_dirty)
+            sceGuTexFlush();
+        bound_abgr1555_pixels = pixels;
+        bound_abgr1555_width = storage_width;
+        bound_abgr1555_height = storage_height;
+    }
+    sceGuColor(GU_RGBA(255, 255, 255, alpha > 255u ? 255u : alpha));
+    vertices[0].u = (float)sx;
+    vertices[0].v = (float)sy;
+    vertices[0].x = (float)dx;
+    vertices[0].y = (float)dy;
+    vertices[0].z = 0.0f;
+    vertices[1].u = (float)(sx + sw);
+    vertices[1].v = (float)(sy + sh);
+    vertices[1].x = vertices[0].x + (float)dw;
+    vertices[1].y = vertices[0].y + (float)dh;
+    vertices[1].z = 0.0f;
+    sceGuDrawArray(GU_SPRITES,
+        GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+        2, NULL, vertices);
+    return true;
+}
+
+static bool set_composition_geometry(int source_width, int picture_width)
+{
+    if (source_width <= 0 || source_width > 416 || picture_width <= 0 ||
+        picture_width > source_width ||
+        !s32_psp_calculate_fit_rect(picture_width, 224, picture_width,
+            S32_PSP_SCREEN_WIDTH, S32_PSP_SCREEN_HEIGHT, &composition_fit))
+        return false;
+    composition_picture_width = picture_width;
+    composition_crop_x = (source_width - picture_width) / 2;
+    return true;
+}
+
+/* Complete the output half of a frame: sample the persistent native-resolution
+   EDRAM target into the active display buffer, overlay the HUD, then queue scanout. */
+static bool submit_composition_target(void)
+{
+    s32_psp_textured_vertex *vertices;
+    const void *target_pixels;
+    sceGuDrawBufferList(GU_PSM_5650, draw_buffer_offset, S32_PSP_FRAMEBUFFER_STRIDE);
+    sceGuScissor(0, 0, S32_PSP_SCREEN_WIDTH, S32_PSP_SCREEN_HEIGHT);
+    sceGuClearColor(0xff000000u);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
+    sceGuDisable(GU_BLEND);
+    bound_abgr1555_pixels = NULL;
+    sceGuTexMode(GU_PSM_5650, 0, 0, GU_FALSE);
+    target_pixels = absolute_framebuffer_address(composition_target_offset);
+    sceGuTexImage(0, 512, 256, 512, target_pixels);
+    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+    sceGuTexFlush();
+    sceGuColor(GU_RGBA(255, 255, 255, 255));
+    vertices = (s32_psp_textured_vertex *)sceGuGetMemory(sizeof(*vertices) * 2u);
+    if (!vertices)
+    {
+        sceGuDisable(GU_TEXTURE_2D);
+        finish_list();
+        return false;
+    }
+    vertices[0].u = (float)composition_crop_x;
+    vertices[0].v = 0.0f;
+    vertices[0].x = (float)composition_fit.x;
+    vertices[0].y = (float)composition_fit.y;
+    vertices[0].z = 0.0f;
+    vertices[1].u = (float)(composition_crop_x + composition_picture_width);
+    vertices[1].v = 224.0f;
+    vertices[1].x = (float)(composition_fit.x + composition_fit.width);
+    vertices[1].y = (float)(composition_fit.y + composition_fit.height);
+    vertices[1].z = 0.0f;
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuDrawArray(GU_SPRITES,
+        GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+        2, NULL, vertices);
+    draw_fps_overlay();
+    sceGuDisable(GU_TEXTURE_2D);
+    if (!finish_list())
+        return false;
+    return schedule_completed_buffer();
+}
+
+bool s32_psp_video_end_composition(void)
+{
+    if (!composition_active)
+        return false;
+    composition_active = false;
+    return submit_composition_target();
+}
+
+bool s32_psp_video_present_cached_composition(int source_width, int picture_width)
+{
+    if (!initialized || composition_active || !composition_target_offset ||
+        !set_composition_geometry(source_width, picture_width))
+        return false;
+    if (sceGuStart(GU_DIRECT, gu_list) < 0)
+        return false;
+    return submit_composition_target();
+}
+
+bool s32_psp_video_cancel_composition(void)
+{
+    if (!composition_active)
+        return false;
+    sceGuDisable(GU_TEXTURE_2D);
+    composition_active = false;
+    /* Finish the partial list but do not expose its framebuffer. The software
+       reference fallback will overwrite the same draw target. */
+    return finish_list();
+}
+
+bool s32_psp_video_present_565(const uint16_t *pixels,
+    int width, int height, int stride_pixels, int picture_width)
+{
+    s32_psp_fit_rect fit;
+    s32_psp_textured_vertex vertices[2] __attribute__((aligned(16)));
+    int source_x, source_width;
+
+    if (!initialized || !pixels || width <= 0 || width > 416 ||
+        height != 224 || stride_pixels < width ||
+        (stride_pixels & 15) != 0 || picture_width <= 0 ||
+        !s32_psp_calculate_fit_rect(width, height, picture_width,
+            S32_PSP_SCREEN_WIDTH, S32_PSP_SCREEN_HEIGHT, &fit))
+        return false;
+
+    source_x = fit.source_x;
+    source_width = fit.source_width;
+
+    /* Copy only source texels. No output-sized clear, resampling or conversion:
+       black letterboxing is supplied by the GU framebuffer clear. */
+    for (int y = 0; y < height; y++)
+    {
+        const uint16_t *source_row = pixels + (size_t)y * (size_t)stride_pixels + source_x;
+        uint16_t *texture_row = frame_texture + (size_t)y * PSP_FRAME_TEXTURE_WIDTH;
+        memcpy(texture_row, source_row, (size_t)source_width * sizeof(uint16_t));
+    }
+    /* The FPS indicator is drawn later in output coordinates by the GE, so its
+       physical size and top-right placement stay independent of picture scaling. */
+    composition_fit = fit;
+    composition_crop_x = source_x;
+    composition_picture_width = source_width;
+    sceKernelDcacheWritebackRange(frame_texture, (unsigned int)sizeof(frame_texture));
+
+    vertices[0].u = 0.0f;
+    vertices[0].v = 0.0f;
+    vertices[0].x = (float)fit.x;
+    vertices[0].y = (float)fit.y;
+    vertices[0].z = 0.0f;
+    vertices[1].u = (float)source_width;
+    vertices[1].v = (float)height;
+    vertices[1].x = (float)(fit.x + fit.width);
+    vertices[1].y = (float)(fit.y + fit.height);
+    vertices[1].z = 0.0f;
+
+    if (sceGuStart(GU_DIRECT, gu_list) < 0)
+        return false;
+
+    /* Explicitly select the frame-local target each list; DrawBufferList does
+       not alter GU swap bookkeeping, which is intentionally unused here. */
+    sceGuDrawBufferList(GU_PSM_5650, draw_buffer_offset,
+        S32_PSP_FRAMEBUFFER_STRIDE);
+    sceGuClearColor(0xff000000u);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
+    sceGuDisable(GU_BLEND);
+    sceGuDisable(GU_DEPTH_TEST);
+    sceGuEnable(GU_SCISSOR_TEST);
+    sceGuScissor(0, 0, S32_PSP_SCREEN_WIDTH, S32_PSP_SCREEN_HEIGHT);
+    sceGuTexMode(GU_PSM_5650, 0, 0, GU_FALSE);
+    sceGuTexImage(0, PSP_FRAME_TEXTURE_WIDTH, PSP_FRAME_TEXTURE_HEIGHT,
+        PSP_FRAME_TEXTURE_WIDTH, frame_texture);
+    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+    sceGuTexFlush();
+    sceGuColor(GU_RGBA(255, 255, 255, 255));
+    sceGuEnable(GU_TEXTURE_2D);
+    sceKernelDcacheWritebackRange(vertices, (unsigned int)sizeof(vertices));
+    sceGuDrawArray(GU_SPRITES,
+        GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+        2, NULL, vertices);
+    draw_fps_overlay();
+    sceGuDisable(GU_TEXTURE_2D);
+
+    if (!finish_list())
+        return false;
+    return schedule_completed_buffer();
+}
+
+void s32_psp_video_set_fps(unsigned fps)
+{
+    display_fps = fps > 999u ? 999u : fps;
+    composition_fps = (int)display_fps;
+}
+
+bool s32_psp_video_wait_for_vblank_if_early(void)
+{
+    uint32_t current;
+    bool waited = false;
+    if (!initialized)
+        return false;
+
+    current = (uint32_t)sceDisplayGetVcount();
+    if (current == last_vblank_count)
+    {
+        /* No LCD refresh has occurred since the previous emulated-frame
+           boundary. Pace this early simulation frame to the LCD. Slow frames
+           do not add another wait; the triple-buffer scheduler keeps the
+           current scanout buffer separate from the next GE draw target. */
+        if (!wait_next_vblank(&current))
+            return false;
+        waited = true;
+    }
+    last_vblank_count = current;
+    return waited;
+}
+
+uint32_t s32_psp_video_vcount(void)
+{
+    return sceDisplayGetVcount();
+}
+
+#else
+/* This module is only linked into the PSP target. These stubs keep host-side
+   compilation of shared build graphs harmless if that changes later. */
+int s32_psp_video_init(void) { return -1; }
+void s32_psp_video_shutdown(void) { }
+bool s32_psp_video_is_initialized(void) { return false; }
+bool s32_psp_video_present_565(const uint16_t *pixels, int width, int height, int stride_pixels, int picture_width)
+{ (void)pixels; (void)width; (void)height; (void)stride_pixels; (void)picture_width; return false; }
+bool s32_psp_video_begin_composition(int source_width, int picture_width)
+{ (void)source_width; (void)picture_width; return false; }
+bool s32_psp_video_draw_abgr1555(const uint16_t *pixels, int width, int height, int storage_width, int storage_height, bool texture_dirty, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, unsigned alpha)
+{ (void)pixels; (void)width; (void)height; (void)storage_width; (void)storage_height; (void)texture_dirty; (void)sx; (void)sy; (void)sw; (void)sh; (void)dx; (void)dy; (void)dw; (void)dh; (void)alpha; return false; }
+bool s32_psp_video_end_composition(void) { return false; }
+bool s32_psp_video_present_cached_composition(int source_width, int picture_width)
+{ (void)source_width; (void)picture_width; return false; }
+bool s32_psp_video_cancel_composition(void) { return false; }
+void s32_psp_video_set_fps(unsigned fps) { (void)fps; }
+bool s32_psp_video_wait_for_vblank_if_early(void) { return false; }
+uint32_t s32_psp_video_vcount(void) { return 0; }
+#endif

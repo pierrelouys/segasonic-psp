@@ -3,11 +3,13 @@
 Licence: BSD 3-Clause, as the original port (see LICENSE). No ROM data and no game assets are included: use your own
 ROM dump (`rom/`) and extract the assets with `extract_assets.py`, as the original README says.
 
-This is the source of the first SegaSonic_PSP.zip: automatic picture rate, full resolution, FM at half rate,
-built with -O2 -G0. (Source rebuilt from the working tree; not recompiled byte for byte.)
+The first SegaSonic_PSP.zip used automatic picture rate, full resolution and FM at half rate, built with -O2 -G0.
+This working source now includes the Sprint 2 native-GU transition backend: presentation defaults to fixed 30 Hz
+while the game simulation remains at 60 Hz. (The source package is rebuilt from the working tree; it has not been
+recompiled byte for byte with PSPDEV.)
 
 - `ports/psp/`, `ports/sdl2/` (`#ifdef __PSP__`), `CMakeLists.txt` PSP guards: EBOOT/PRX with pspdev
-  (SDL2 frontend; native sceAudio output).
+  (unmodified SDL2 services, port-owned native sceGu video, native sceAudio output).
 - `runtime/src/sprite_pager.c`, `tools/make_psp_assets.c`: four bundled files in `assets/` beside `EBOOT.PBP`; tile and sprite payloads are PSP GU-native swizzled textures.
   The build creates this folder directly from YOUR ROM set; it contains `program.bin`, `tiles.bin`, `sound.bin`, and
   `sprites.bin`. Program, tiles, and sound load once; sprites are read in 4 KB pages into a bounded cache.
@@ -179,12 +181,69 @@ No intermediate PNG/WAV extraction or `.psp` archive is used.
 
 See `docs/PSP_ASSET_DIRECTORY.md` for the four-file bundle format and runtime loading details.
 
-## PSP GE composition target reuse
+## PSP GE renderer command foundation (Sprint 1)
 
-The PSP SDL renderer already uses the GE for textured layer/sprite composition. The next safe increment keeps
-its last fully composed render target and skips the redundant GE clear/copy sequence only when all ordered layer
-state and palette generations match and the actual source sprite rows compare unchanged. Any changed state or
-composition error uses the existing full render/reference fallback. `cached-target reuses` is included in the
-GE diagnostic counters. This is a conservative GE-side optimization for unchanged frames; it does not yet move
-tilemap rasterization or sprite palette expansion from the CPU onto the GE, and no hardware FPS gain is claimed.
-See `docs/PERFORMANCE_V29_GE_TARGET_REUSE.md`.
+Sprint 1 introduced a fixed-capacity, SDL-independent textured-draw command queue in
+`ports/psp/renderer_queue.{h,c}`. Its original SDL adapter was a temporary bridge and is no longer the active PSP
+video path. Sprint 2 disables SDL video initialization and gives the port sole ownership of `sceGu`/`sceDisplay`;
+the command descriptors remain available for the upcoming native geometry backend. The queue includes native
+PSM_T4/T8 texture and CLUT metadata, but it is not yet connected to `sceGuDrawArray`. It is a command-interface
+foundation, not a CPU-rasterization removal or FPS optimization. Run `tests/test_psp_renderer_queue.sh` for
+host-side validation. See `docs/PSP_GE_RENDERER_SPRINT1.md` for its original contract and validation notes.
+
+## PSP GE composition target reuse (historical SDL-renderer path)
+
+The earlier Sprint 1 branch retained an SDL PSP texture compositor with GE render-target reuse. Sprint 2 removes
+that compositor from the active PSP presentation path: SDL video is no longer initialized, and the port-owned
+`sceGu` backend now presents the software reference frame through a GE textured quad. The V29 implementation
+and its profiling notes remain in the source history as a reference, but are not the active PSP video backend.
+The current transition backend still rasterizes tilemaps and sprites on the CPU; only the completed frame's
+fit-to-screen presentation is currently performed by GE geometry.
+
+
+## PSP native GU ownership and frame pacing (Sprint 2)
+
+The PSP frontend now initializes SDL without `SDL_INIT_VIDEO` or `SDL_INIT_AUDIO`; the installed SDL 2.32.10-2
+library remains unmodified and is used for timer, events, controller/input and filesystem services. The port owns
+GU initialization/shutdown, three PSM_5650 EDRAM framebuffers, asynchronous `sceDisplaySetFrameBuf` presentation,
+and per-list draw-buffer selection via `sceGuDrawBufferList`. The completed BGR565 reference frame is copied to a
+512x256 source texture and displayed with one `sceGuDrawArray(GU_SPRITES, ...)` textured quad; the GE performs
+fit-to-screen scaling.
+
+The emulation loop targets 60 Hz and presentation defaults to a 30 Hz target. The scheduler initially presents
+every produced frame; it only skips alternate pictures after a rolling 30-frame work window demonstrates sustained
+60 Hz headroom. If the simulation falls behind, it returns to presenting every produced frame rather than
+compounding the slowdown by halving an already-reduced frame rate. Configure with
+`-DS32_PSP_PRESENT_FPS=30` or `60`. The native presentation path restores fit-inside scaling (the standard
+320x224 picture is 388x272, centered at x=46, y=0 on a 480x272 LCD) and draws the FPS HUD without SDL textures.
+Diagnostics report average/p99/maximum work per simulation frame, 60 Hz work-deadline misses, presentation
+count/failures, VBlank pulses and framebuffer changes. This is still a transition renderer: game tilemaps and
+sprites are rasterized on the CPU, and only final-frame scaling/presentation uses native GE geometry. Native
+indexed tilemap and direct sprite rendering remain outstanding.
+
+Run `tests/test_psp_sprint2.sh`, `tests/test_psp_renderer_queue.sh`, and `bash tests/test_psp_audio.sh` for host
+regression coverage. PSPDEV compilation and hardware cadence/colour validation remain required. See
+`docs/PSP_GE_RENDERER_SPRINT2.md`.
+
+## Native GU mixer parity restoration (current source)
+
+The port-owned `sceGu` backend now replaces the original SDL PSP GE compositor rather than
+merely presenting a software-mixed full frame. `on_frame_shown()` registers the existing
+`psp_gu_compose()` callback and direct layer-target hooks before drawing. A successful callback
+preempts `runtime/src/video.c::mix_rows()`, as in the original accelerated PSP build.
+
+The previous CPU layer rasterizers, palette LUTs, sparse sprite-group/shadow atlas preparation,
+layer-row cache, composition order, blend eligibility checks and software fallback are retained.
+The texture storage is now native aligned system-RAM memory and ordered rectangles are submitted
+directly with `sceGuTexImage()` / `sceGuDrawArray()` into a persistent PSM5650 EDRAM composition
+target. The GE then scales that target once to the LCD. Unchanged composition keys and sprite rows
+reuse the retained EDRAM target. SDL is initialized without video or audio; SDL remains available
+for timer, event, controller, allocator and file services, while `sceGu`/`sceDisplay` own all PSP
+video including the fallback presenter.
+
+This specifically restores the original GE callback path that was inadvertently disconnected in
+the Sprint 2 transition. The regression log showed 33.2 FPS with a 16.18 ms software mixer and zero
+GE-composed frames; the original startup sample showed 44.9 FPS with a 6.02 ms mixer and 218
+GE-composed frames. The current source restores the missing callback and native equivalent of its
+composition path. The source-only environment has no PSP compiler or hardware, so parity is an
+explicit PSP acceptance criterion, not a measured claim. See `docs/PSP_NATIVE_GE_MIXER_PARITY.md`.
