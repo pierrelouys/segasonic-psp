@@ -27,11 +27,20 @@ bool s32_psp_video_begin_composition(int source_width, int picture_width);
 bool s32_psp_video_draw_abgr1555(const uint16_t *pixels,
     int width, int height, int storage_width, int storage_height, bool texture_dirty,
     int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, unsigned alpha);
+/* One layer drawn from the tile atlas (an s32_video_gu_tile_layer), in the composition's order and blend; alpha as
+   for draw_abgr1555. */
+bool s32_psp_video_draw_tile_layer(const void *layer, unsigned alpha);
 bool s32_psp_video_end_composition(void);
 /* Present the retained native-resolution GE target when the source composition
    key and sprite rows are unchanged. No layer/sprite draw commands are issued. */
 bool s32_psp_video_present_cached_composition(int source_width, int picture_width);
 bool s32_psp_video_cancel_composition(void);
+/* end_composition and present_cached_composition only finish the display list; the GE
+   keeps running while the CPU does other work. complete_pending waits for it and queues
+   the frame for scanout. Anything that writes GE-read textures or reuses the list/frame
+   texture must call it first; begin/present entry points already do. No-op if idle. */
+bool s32_psp_video_gpu_pending(void);
+bool s32_psp_video_complete_pending(void);
 void s32_psp_video_set_fps(unsigned fps);
 /* Pace the 60 Hz simulation against VBlank only when this frame completed
    before the next refresh. Late frames never incur an additional full VBlank wait. */

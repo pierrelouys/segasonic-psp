@@ -41,9 +41,18 @@ typedef enum
 	PAGER_DAMAGED
 } pager_result;
 
-/* Opens assets/: reads program/sound regions, decodes PSP-native tiles, and pages sprite frames from the PSP-native sprites.bin bundle. */
+/* Opens assets/: reads program/sound regions, restores the tiles from their atlas pages, and pages sprite words from the sprites.bin atlas bundle. */
 pager_result s32_pager_open(const char *directory, unsigned slots);
 void s32_pager_stats(uint64_t *load_count, uint64_t *eviction_count);
+
+/* The tile pages as the GE reads them: 16 pages of 512x512 swizzled PSM_T4 (131072 bytes each, tile n in page
+   n / 1024, column (n % 1024) % 32, row (n % 1024) / 32, 16x16 texels), 64-byte aligned; NULL before s32_pager_open */
+#define S32_TILE_ATLAS_PAGE_BYTES 131072u
+const uint8_t *s32_tile_atlas(void);
+/* On the PSP the atlas is the only copy of the tiles (there is no game_tiles array). The board's layout of row y
+   (0-15) of a tile, 8 bytes, and whether the tile has no pen but 0 */
+void s32_tile_row(uint32_t tile, unsigned y, uint8_t out[8]);
+bool s32_tile_blank(uint32_t tile);
 
 #ifdef __cplusplus
 }

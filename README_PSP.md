@@ -170,10 +170,10 @@ The title menu previously erased and rewrote all three menu rows on every frame.
 ## PSP asset output
 
 The `SegaSonic` target creates `build/bin/assets/` as part of the build. The folder contains exactly four
-bundled files: `program.bin` (2 MiB of byte-exact V60 data), `tiles.bin` (4 MiB of swizzled PSP GU PSM_T4
-tile textures), `sound.bin` (4 MiB of byte-exact Z80/RF5C68 data), and `sprites.bin` (about 20 MiB of indexed,
-swizzled PSP GU PSM_T4/PSM_T8 frame textures). No thousands-of-files asset tree is created. The tile loader
-unswizzles tiles into the board's expected tile memory; sprite frames are decoded into the existing bounded
+bundled files: `program.bin` (2 MiB of byte-exact V60 data), `tiles.bin` (2 MiB of swizzled PSP GU PSM_T4
+tile atlas pages), `sound.bin` (4 MiB of byte-exact Z80/RF5C68 data), and `sprites.bin` (swizzled PSP GU PSM_T4/PSM_T8
+sprite atlas pages with a frame table). No thousands-of-files asset tree is created. The tile loader
+unswizzles tiles into the board's expected tile memory; sprite words are restored from the atlas pages into the existing bounded
 4 KiB page cache only when requested. This preserves the emulator's original byte layout while keeping the
 on-storage graphics in PSP-native texture layouts. The build reads the ROM chips directly (matched by CRC32
 and SHA1), applies the console's sprite edits with a native host compiler, then packs the four runtime files.
@@ -247,3 +247,26 @@ GE-composed frames; the original startup sample showed 44.9 FPS with a 6.02 ms m
 GE-composed frames. The current source restores the missing callback and native equivalent of its
 composition path. The source-only environment has no PSP compiler or hardware, so parity is an
 explicit PSP acceptance criterion, not a measured claim. See `docs/PSP_NATIVE_GE_MIXER_PARITY.md`.
+
+
+## PSPLink
+
+`tools/psplink/run.sh` builds the PSP target, stages `SegaSonic.prx`, the unstripped ELF and `assets/` on
+`host0:/`, and starts the module through PSPLINK over USB (`--shell` for an interactive `pspsh`, useful for
+crash dumps). See `tools/psplink/README.md`.
+
+## Unaligned access fix (real hardware)
+
+The V60 and Z80 programs access halfwords and words at any address, and the game's variables and tables
+do (e.g. a word at work RAM 0x207FE2). The PSP's MIPS core raises an address-error exception on such an
+access; PPSSPP allows it silently. `RAM16/32`, `ROM16/32`, `AS*`/`AT*`, `SOUND_RAM16` and the scalar table
+pointer macros in `ram.h` / `sound.h` now go through `s32_u16/s32_u32/s32_s16/s32_s32`
+(`runtime/include/s32/machine.h`, `aligned(1)` typedefs), so the compiler emits byte-safe loads and stores
+on MIPS and plain ones elsewhere. Structures were already `#pragma pack(1)`.
+`main.c` prints a `boot:` line for each step from `sound_chips_attach` to `program_run`, and `frame N:`
+lines for the first four frames, each flushed at once.
+
+## FM on the Media Engine
+
+The YM3438 samples are made on the Media Engine (custom firmware), with the sound a frame later. There is no CPU
+fallback: without a working ME the game stops with a message. See `docs/FM_ON_ME.md`. Third-party: `third_party/me-core-mapper` (MIT).

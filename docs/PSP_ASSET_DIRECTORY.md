@@ -6,21 +6,22 @@ exactly four files:
 | File | Size / format | Runtime use |
 |---|---|---|
 | `program.bin` | 2 MiB, byte-exact System 32 program data | Loaded into `game_program`; chip mirrors restored |
-| `tiles.bin` | 4 MiB, 16,384 swizzled PSM_T4 textures (32x16 storage each) | Unswizzled into `game_tiles` at startup |
+| `tiles.bin` | 2 MiB + 16 B, `S32TIL2`: 16 swizzled 512x512 PSM_T4 atlas pages of 16x16 tiles | Kept in RAM as the only tile copy; `s32_tile_row` gives the board layout of a row on demand (no `game_tiles` array on the PSP) |
 | `sound.bin` | 4 MiB, byte-exact Z80/RF5C68 data and sample bytes | Loaded into `game_sound`; chip mirrors restored |
-| `sprites.bin` | Indexed PSM_T4/PSM_T8 swizzled texture bundle | Individual frame textures are decoded into 4 KiB pages on demand |
+| `sprites.bin` | `S32PSP2`: swizzled PSM_T4/PSM_T8 atlas pages plus a frame table | Words are restored into 4 KiB pages on demand |
 
-`tiles.bin` has a fixed layout: 256 bytes per tile, each a 32x16 PSM_T4 texture stored in PSP GE's 16-byte by
-8-row swizzle order. `sprites.bin` starts with the 16-byte `S32PSP1` header (version and entry count), followed
-by 28-byte little-endian entries and the texture payloads. Each entry records the System 32 word range, logical
-frame dimensions, PSM_T4/PSM_T8 bit depth, padded texture dimensions, and payload offset/size. Texture storage
-is power-of-two padded and no dimension exceeds the PSP GE's 512x512 limit.
+`tiles.bin` has a 16-byte header (magic, version, tile count) and 16 pages of 128 KiB. Tile *n* is in page
+`n / 1024`, column `(n % 1024) % 32`, row `(n % 1024) / 32`; there is no padding. `sprites.bin` has a 24-byte header
+(magic, version, frames, pages, page width, page height), a 12-byte entry per page (offset, size, bits), a 20-byte entry per
+frame (chip word, words, width, height, bits, page, x, y) and the pages, 64-byte aligned. A page is 256x256 (512x256 if
+a frame is wider than 256) PSM_T4 or PSM_T8 in the GE's 16-byte by 8-row swizzle. Frames are placed in chip-address
+order so chip neighbours are atlas neighbours; frames taller than a page are cut into row ranges, each its own record.
 
-The runtime validates the sprite table and payload bounds before using it. It reads program/sound data once,
-restores the normal chip mirrors, decodes tiles into the existing System 32 tile memory, and keeps the sprite
-bundle open for page reads. Each requested sprite page is reconstructed from the intersecting native texture
-entries into the original big-endian System 32 sprite-word layout. The existing bounded page cache remains in
-place, so the 20 MiB on-storage sprite bundle is not loaded into RAM at once.
+The runtime validates both headers, the tables and the payload bounds before using them. It reads program/sound
+data once, restores the chip mirrors and restores the tiles, and keeps the sprite bundle open. A requested 4 KiB sprite
+page is built word by word from the atlas pages its frames sit in (three unswizzled atlas pages are kept, since
+neighbouring words share them). The 4 KiB page cache stays, so the sprite bundle is never loaded into RAM at once.
+The atlas pages are the layout the GE draws from; the chip-layout restore is only for the CPU renderer.
 
 The build sequence is ROM verification and region creation (`tools/make_psp_assets.py`), console sprite
 preparation (`tools/make_psp_assets.c`), then native texture packing (`tools/pack_psp_native.py`). It produces

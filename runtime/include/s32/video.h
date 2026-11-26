@@ -54,6 +54,30 @@ void s32_video_set_cells(const uint16_t *words, const uint8_t *marks);
 #ifdef __PSP__
 /* Optional PSP GU compositor. Surfaces are supplied bottom-to-top. The port may return false
    for frame features it cannot represent exactly; the reference software mixer then runs. */
+/* A tilemap layer the GE draws itself from the tile atlas (s32_tile_atlas): one 16x16 cell is one textured quad
+   (flips are reversed texture coordinates), and its color picks 16 entries of the layer's palette table. */
+#define S32_VIDEO_GU_TILE_MAX 512
+typedef struct s32_video_gu_tile
+{
+	int16_t x, y;           /* the cell's top left on screen (may lie partly outside it) */
+	uint16_t u0, v0;        /* the quad's first corner in the atlas page, in texels */
+	uint16_t u1, v1;        /* and its opposite one: u0 > u1 or v0 > v1 when the cell is flipped */
+} s32_video_gu_tile;
+typedef struct s32_video_gu_tile_run   /* cells of one color on one atlas page, one draw call */
+{
+	uint16_t color;         /* the cells' color field: palette table entries color * 16 + pen */
+	uint16_t page;          /* atlas page 0-15 */
+	uint16_t first, count;  /* in tiles[] */
+} s32_video_gu_tile_run;
+typedef struct s32_video_gu_tile_layer
+{
+	const uint16_t *lut;    /* the layer's final colors, ABGR1555, by (color << 4) | pen; pen 0 is not drawn */
+	const uint8_t *atlas;   /* S32_TILE_ATLAS_PAGE_BYTES bytes a page, 16 pages */
+	const s32_video_gu_tile *tiles;
+	const s32_video_gu_tile_run *runs;   /* sorted by color, then page */
+	int run_count;
+} s32_video_gu_tile_layer;
+
 typedef struct s32_video_gu_surface
 {
 	const uint16_t *pixels; /* layer pixels; NULL for sprite-group surfaces */
@@ -69,6 +93,7 @@ typedef struct s32_video_gu_surface
 	uint8_t offsets[3];     /* signed 6-bit channel offsets, already sign-extended */
 	uint8_t blend;
 	bool is_sprite;
+	const s32_video_gu_tile_layer *tile_layer; /* NULL, or the GE draws this layer itself (pixels is then NULL) */
 } s32_video_gu_surface;
 
 typedef struct s32_video_gu_frame
@@ -94,6 +119,10 @@ void s32_video_set_gu_compositor(s32_video_gu_compositor compositor, void *userd
 void s32_video_set_gu_layer_targets(s32_video_gu_layer_targets_lock lock_targets,
                                     s32_video_gu_layer_targets_unlock unlock_targets,
                                     void *userdata);
+
+/* Layers the GE drew from the atlas, and their cells, since the previous diagnostic interval; and per layer
+   (NBG0-3) the frames it did not (clip windows, row scroll/select, zoom, flips, an unavailable atlas) */
+void s32_video_gu_tile_layers_read_reset(uint64_t *layers, uint64_t *cells, uint64_t cpu_frames[4]);
 
 void s32_video_palette_reset(void);
 void s32_video_palette_store(uint32_t index, uint16_t value);

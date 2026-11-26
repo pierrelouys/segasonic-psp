@@ -82,9 +82,13 @@ static bool mouse_click_taken;      /* that click, until its buttons are let go 
 
 #include <SDL.h>
 #include "s32/ym3438.h"
+#ifdef S32_FM_ME
+#include "s32/fm_me.h"
+#endif
 
 #ifdef __PSP__
 #include <pspkernel.h>
+#include <psputils.h>
 #include <psppower.h>
 #include <pspdisplay.h>
 #include "audio.h"
@@ -94,8 +98,10 @@ static bool mouse_click_taken;      /* that click, until its buttons are let go 
 #include "s32/sprite_pager.h"
 PSP_HEAP_SIZE_KB(-1536);    /* (the memory the game's own regions and the system's threads leave) */
 #define SPRITES_ARRAY NULL                 /* (the sprites come through the pager, not an array) */
+#define TILES_ARRAY NULL                   /* (the tiles are the pager's GE atlas) */
 #else
 #define SPRITES_ARRAY game_sprites
+#define TILES_ARRAY game_tiles
 #endif
 #ifdef __SWITCH__
 #include <switch.h>        /* romfsInit: the .nro's own files */
@@ -328,10 +334,11 @@ enum {
     PSP_GU_FALLBACK_SPRITE_PREPARE,
     PSP_GU_FALLBACK_LAYER_UPLOAD,
     PSP_GU_FALLBACK_RENDER,
+    PSP_GU_FALLBACK_TILE,
     PSP_GU_FALLBACK_COUNT
 };
 static const char *const psp_gu_fallback_names[PSP_GU_FALLBACK_COUNT] = {
-    "invalid", "blend semantics", "sprite prep", "layer upload", "GE render"
+    "invalid", "blend semantics", "sprite prep", "layer upload", "GE render", "tile layer"
 };
 static uint64_t psp_gu_composed_frames, psp_gu_fallback_frames;
 static uint64_t psp_gu_ge_blend_frames, psp_gu_ge_blended_surfaces;
@@ -619,9 +626,30 @@ static void psp_gu_texture_mark_dirty_rect(psp_gu_texture *texture, int left, in
     }
 }
 
+/* Wait for the GE to finish the previous composition and queue it for scanout.
+   The frame loop calls this after the sound step so the GE overlaps that CPU work;
+   every CPU access to a GE-read texture calls it too, so a late caller is still safe.
+   Time spent waiting is charged to the existing GE submission counters. */
+static void psp_gu_complete_pending(void)
+{
+    uint64_t started;
+    bool ok;
+    if (!s32_psp_video_gpu_pending())
+        return;
+    started = SDL_GetPerformanceCounter();
+    ok = s32_psp_video_complete_pending();
+    started = SDL_GetPerformanceCounter() - started;
+    psp_gu_submit_ticks += started;
+    profile_present_render_ticks += started;
+    profile_present_total_ticks += started;
+    if (!ok)
+        profile_present_failures++;
+}
+
 static void psp_gu_destroy_texture(psp_gu_texture **slot)
 {
     if (!slot || !*slot) return;
+    psp_gu_complete_pending();
     if ((*slot)->pixels) SDL_free((*slot)->pixels);
     SDL_free(*slot);
     *slot = NULL;
@@ -746,6 +774,7 @@ static bool psp_gu_lock_texture(psp_gu_texture *target, uint16_t **pixels, int *
 {
     if (!target || !target->pixels || !pixels || !pitch_pixels)
         return false;
+    psp_gu_complete_pending();   /* the GE may still be reading this texture */
     *pixels = target->pixels;
     *pitch_pixels = target->storage_width;
     return true;
@@ -1019,7 +1048,7 @@ static bool psp_gu_upload_layers(const s32_video_gu_frame *frame)
     {
         const s32_video_gu_surface *surface = &frame->surfaces[i];
         const int layer = surface->index;
-        if (surface->is_sprite) continue;
+        if (surface->is_sprite || surface->tile_layer) continue;   /* (a tile layer has no pixels to upload) */
         if (layer < 0 || layer >= PSP_GU_LAYER_TEXTURE_COUNT) goto failed;
         if (!psp_gu_layer_needs_upload(frame, surface))
         {
@@ -1041,7 +1070,7 @@ static bool psp_gu_upload_layers(const s32_video_gu_frame *frame)
     for (int i = 0; i < frame->surface_count; i++)
     {
         const s32_video_gu_surface *surface = &frame->surfaces[i];
-        if (!surface->is_sprite && locked[surface->index] &&
+        if (!surface->is_sprite && !surface->tile_layer && locked[surface->index] &&
             !psp_gu_upload_layer_locked(frame, surface, layers[surface->index], pitches[surface->index]))
             goto failed;
     }
@@ -1263,13 +1292,35 @@ static void psp_gu_snapshot_sprite_row(uint16_t *snapshot, const uint16_t *sourc
 static inline void psp_gu_sprite_dirty_span_add(uint16_t *left, uint16_t *right,
                                                    unsigned x)
 {
-    if (*left == UINT16_MAX)
-        *left = *right = (uint16_t)x;
-    else
-    {
-        if (x < *left) *left = (uint16_t)x;
-        if (x > *right) *right = (uint16_t)x;
-    }
+    /* sentinels (left UINT16_MAX, right 0) make plain min/max correct for the first pixel too */
+    const uint16_t ux = (uint16_t)x;
+    const uint16_t l = *left, r = *right;
+    *left = ux < l ? ux : l;
+    *right = ux > r ? ux : r;
+}
+
+/* Classify a sprite token without the 64 KiB pixel map: that table is read at random for every changed pixel, and the
+   PSP's 16 KB data cache turns each read into a main-memory access. The same result, computed in registers
+   (the group comes from a shift/mask or the 256-byte group table). Returns kind << 4 | group, as the map did. */
+typedef struct psp_gu_classify_params
+{
+    unsigned shift, mask, shadow_mask, shadow_pen, active;
+} psp_gu_classify_params;
+
+static inline __attribute__((always_inline)) unsigned psp_gu_classify_token(unsigned token,
+    const psp_gu_classify_params *p)
+{
+    if (token == 0xffffu)
+        return 0u;
+    const unsigned group = p->shift >= 8 ? psp_gu_sprite_group_lut[token >> 8] :
+        ((token >> p->shift) & p->mask);
+    if (group >= 16u)
+        return 0x30u;
+    if (!(p->active & (1u << group)))
+        return 0u;
+    const bool shadow = (((~token) & p->shadow_mask) != 0) ||
+        ((token & 0x7fffu) != 0x7fffu && (token & p->shadow_pen) == p->shadow_pen);
+    return (shadow ? 0x20u : 0x10u) | group;
 }
 
 static bool psp_gu_prepare_sprite_groups(const s32_video_gu_frame *frame,
@@ -1347,6 +1398,9 @@ static bool psp_gu_prepare_sprite_groups(const s32_video_gu_frame *frame,
         goto failed;
     }
 
+    const psp_gu_classify_params classify = {
+        frame->sprite_group_shift, frame->sprite_group_mask, frame->shadow_mask,
+        frame->shadow_pen, current_key.active_groups };
     if (!psp_gu_sprite_spans_initialized)
     {
         memset(psp_gu_previous_sprite_spans, 0xff, sizeof(psp_gu_previous_sprite_spans));
@@ -1441,6 +1495,12 @@ static bool psp_gu_prepare_sprite_groups(const s32_video_gu_frame *frame,
             }
         }
     }
+
+    /* Every changed row is rebuilt densely (its old spans are cleared by the pass below, then one tight loop writes
+       the whole row): the per-pixel compare/retain bookkeeping of incremental rows costs more than it saves. */
+    for (int y = 0; y < S32_VIDEO_HEIGHT; y++)
+        if (!row_unchanged[y])
+            row_incremental[y] = false;
 
     psp_gu_sprite_rows_unchanged = true;
     for (int y = 0; y < S32_VIDEO_HEIGHT; y++)
@@ -1555,6 +1615,37 @@ static bool psp_gu_prepare_sprite_groups(const s32_video_gu_frame *frame,
         }
     }
 
+    /* Dense fast path set-up: every active group needs a known palette; lock the atlases the rows will write. */
+    bool fast_ok = true;
+    for (unsigned group = 0; group < 16; group++)
+        if ((current_key.active_groups & (1u << group)) && !sprite_surfaces[group])
+            fast_ok = false;
+    if (fast_ok && !psp_gu_sprite_rows_unchanged)
+    {
+        for (unsigned group = 0; group < 16; group++)
+        {
+            if (!(current_key.active_groups & (1u << group)))
+                continue;
+            const unsigned pair = group >> 1;
+            if (!locked[pair])
+            {
+                if (!psp_gu_lock_sprite_atlas(pair, &atlases[pair], &pitches[pair]))
+                    goto failed;
+                locked[pair] = true;
+                lock_count++;
+            }
+            if (!luts[group])
+            {
+                luts[group] = psp_gu_get_palette(frame, sprite_surfaces[group], 8u + group);
+                if (!luts[group])
+                {
+                    psp_gu_sprite_prepare_failed(PSP_GU_SPRITE_FAIL_PALETTE);
+                    goto failed;
+                }
+            }
+        }
+    }
+
     /* One source framebuffer pass stages only changed tokens. Same-key rows keep
        their previous spans and identical source tokens exit before group/shadow
        classification; only changed tokens require clear/map/write work. */
@@ -1575,6 +1666,80 @@ static bool psp_gu_prepare_sprite_groups(const s32_video_gu_frame *frame,
             psp_gu_sprite_snapshot_left[y] = UINT16_MAX;
             psp_gu_sprite_snapshot_right[y] = 0;
             continue;
+        }
+        if (fast_ok)
+        {
+            const bool fflip = (frame->sprite_flips & 1) != 0;
+            const uint16_t *const frow = frame->sprites + (size_t)sy * stride;
+            const uint16_t *fsrc = frow + (fflip ? frame->right - (x_first - frame->left) : x_first);
+            const int fstep = fflip ? -1 : 1;
+            uint16_t *fdst[16];
+            uint16_t gl[16], gr[16];
+            const unsigned fshift = frame->sprite_group_shift, fmask = frame->sprite_group_mask;
+            const unsigned fsmask = frame->shadow_mask, fspen = frame->shadow_pen;
+            const unsigned fbits = frame->sprite_bits, factive = current_key.active_groups;
+            const bool fuse_lut = fshift >= 8;
+            bool fbail = false;
+            uint32_t fopaque = 0;
+            for (unsigned g = 0; g < 16; g++)
+            {
+                gl[g] = UINT16_MAX;
+                gr[g] = 0;
+                fdst[g] = NULL;
+                if (factive & (1u << g))
+                    fdst[g] = atlases[g >> 1] + (size_t)((g & 1u) * S32_VIDEO_HEIGHT + (unsigned)y) * pitches[g >> 1];
+            }
+            for (int x = x_first; x <= x_last; x++, fsrc += fstep)
+            {
+                const unsigned tok = *fsrc;
+                if (tok == 0xffffu)
+                    continue;
+                const unsigned g = fuse_lut ? psp_gu_sprite_group_lut[tok >> 8] : ((tok >> fshift) & fmask);
+                if (g >= 16u || ((~tok) & fsmask) != 0 ||
+                    ((tok & 0x7fffu) != 0x7fffu && (tok & fspen) == fspen))
+                {
+                    fbail = true;    /* shadow or malformed token: the general path handles this row */
+                    break;
+                }
+                if (!((factive >> g) & 1u))
+                    continue;
+                fdst[g][x] = luts[g][tok & fbits];
+                {
+                    const uint16_t ux = (uint16_t)x;
+                    gl[g] = ux < gl[g] ? ux : gl[g];
+                    gr[g] = ux > gr[g] ? ux : gr[g];
+                }
+                fopaque++;
+            }
+            if (fbail)
+            {
+                for (unsigned g = 0; g < 16; g++)
+                    if (gl[g] != UINT16_MAX)
+                        memset(fdst[g] + gl[g], 0, (size_t)(gr[g] - gl[g] + 1u) * sizeof(uint16_t));
+            }
+            else
+            {
+                for (unsigned g = 0; g < 16; g++)
+                {
+                    if (gl[g] == UINT16_MAX)
+                        continue;
+                    psp_gu_sprite_span *span = &psp_gu_previous_sprite_spans[g][y];
+                    span->left = gl[g];
+                    span->right = gr[g];
+                    psp_gu_sprite_box_add(&boxes[g], gl[g], gr[g], y);
+                    psp_gu_texture_mark_dirty_rect(psp_gu_sprite_atlases[g >> 1], gl[g],
+                        (int)((g & 1u) * S32_VIDEO_HEIGHT) + y, gr[g], (int)((g & 1u) * S32_VIDEO_HEIGHT) + y);
+                }
+                next_count += fopaque;
+                {
+                    const int sl = fflip ? frame->right - (x_last - frame->left) : x_first;
+                    const int sr = fflip ? frame->right - (x_first - frame->left) : x_last;
+                    psp_gu_snapshot_sprite_row(psp_gu_sprite_snapshot[y], frow, sl, sr);
+                    psp_gu_sprite_snapshot_left[y] = (uint16_t)sl;
+                    psp_gu_sprite_snapshot_right[y] = (uint16_t)sr;
+                }
+                continue;
+            }
         }
         memset(row_atlas, 0, sizeof(row_atlas));
         memset(row_shadow_atlas, 0, sizeof(row_shadow_atlas));
@@ -1655,7 +1820,7 @@ static bool psp_gu_prepare_sprite_groups(const s32_video_gu_frame *frame,
                changed pen remains in the same group and opaque/shadow class, the
                next write replaces it in place: clearing it first is pure memory
                traffic. */
-            const unsigned mapped = sprite == 0xffffu ? 0u : psp_gu_sprite_pixel_map[sprite];
+            const unsigned mapped = psp_gu_classify_token(sprite, &classify);
             const unsigned kind = mapped >> 4;
             const unsigned group = mapped & 15u;
             if (kind == 3u)
@@ -1666,7 +1831,7 @@ static bool psp_gu_prepare_sprite_groups(const s32_video_gu_frame *frame,
 
             if (incremental && previous_sprite != 0xffffu)
             {
-                const unsigned old_map = psp_gu_sprite_pixel_map[previous_sprite];
+                const unsigned old_map = psp_gu_classify_token(previous_sprite, &classify);
                 const unsigned old_kind = old_map >> 4;
                 const unsigned old_group = old_map & 15u;
                 if (old_kind == 3u)
@@ -1686,15 +1851,8 @@ static bool psp_gu_prepare_sprite_groups(const s32_video_gu_frame *frame,
                         row_shadow_dirty[old_group] = true;
                         psp_gu_sprite_dirty_span_add(&row_shadow_dirty_left[old_group],
                             &row_shadow_dirty_right[old_group], (unsigned)x);
-                        if (row_shadow_left[old_group] == UINT16_MAX)
-                            row_shadow_left[old_group] = row_shadow_right[old_group] = (uint16_t)x;
-                        else if (incremental)
-                        {
-                            if (x < row_shadow_left[old_group]) row_shadow_left[old_group] = (uint16_t)x;
-                            if (x > row_shadow_right[old_group]) row_shadow_right[old_group] = (uint16_t)x;
-                        }
-                        else
-                            row_shadow_right[old_group] = (uint16_t)x;
+                        { const uint16_t ux_ = (uint16_t)x; const uint16_t l_ = row_shadow_left[old_group], r_ = row_shadow_right[old_group];
+                          row_shadow_left[old_group] = ux_ < l_ ? ux_ : l_; row_shadow_right[old_group] = ux_ > r_ ? ux_ : r_; }
                         if (!shadow_locked[old_pair])
                         {
                             if (!psp_gu_lock_shadow_atlas(old_pair, &shadow_atlases[old_pair],
@@ -1715,15 +1873,8 @@ static bool psp_gu_prepare_sprite_groups(const s32_video_gu_frame *frame,
                         row_group_dirty[old_group] = true;
                         psp_gu_sprite_dirty_span_add(&row_group_dirty_left[old_group],
                             &row_group_dirty_right[old_group], (unsigned)x);
-                        if (row_group_left[old_group] == UINT16_MAX)
-                            row_group_left[old_group] = row_group_right[old_group] = (uint16_t)x;
-                        else if (incremental)
-                        {
-                            if (x < row_group_left[old_group]) row_group_left[old_group] = (uint16_t)x;
-                            if (x > row_group_right[old_group]) row_group_right[old_group] = (uint16_t)x;
-                        }
-                        else
-                            row_group_right[old_group] = (uint16_t)x;
+                        { const uint16_t ux_ = (uint16_t)x; const uint16_t l_ = row_group_left[old_group], r_ = row_group_right[old_group];
+                          row_group_left[old_group] = ux_ < l_ ? ux_ : l_; row_group_right[old_group] = ux_ > r_ ? ux_ : r_; }
                         if (!locked[old_pair])
                         {
                             if (!psp_gu_lock_sprite_atlas(old_pair, &atlases[old_pair],
@@ -1750,27 +1901,13 @@ static bool psp_gu_prepare_sprite_groups(const s32_video_gu_frame *frame,
                already contain old extents, so widen both ends with min/max. */
             if (is_shadow)
             {
-                if (row_shadow_left[group] == UINT16_MAX)
-                    row_shadow_left[group] = row_shadow_right[group] = (uint16_t)x;
-                else if (incremental)
-                {
-                    if (x < row_shadow_left[group]) row_shadow_left[group] = (uint16_t)x;
-                    if (x > row_shadow_right[group]) row_shadow_right[group] = (uint16_t)x;
-                }
-                else
-                    row_shadow_right[group] = (uint16_t)x;
+                { const uint16_t ux_ = (uint16_t)x; const uint16_t l_ = row_shadow_left[group], r_ = row_shadow_right[group];
+                  row_shadow_left[group] = ux_ < l_ ? ux_ : l_; row_shadow_right[group] = ux_ > r_ ? ux_ : r_; }
             }
             else
             {
-                if (row_group_left[group] == UINT16_MAX)
-                    row_group_left[group] = row_group_right[group] = (uint16_t)x;
-                else if (incremental)
-                {
-                    if (x < row_group_left[group]) row_group_left[group] = (uint16_t)x;
-                    if (x > row_group_right[group]) row_group_right[group] = (uint16_t)x;
-                }
-                else
-                    row_group_right[group] = (uint16_t)x;
+                { const uint16_t ux_ = (uint16_t)x; const uint16_t l_ = row_group_left[group], r_ = row_group_right[group];
+                  row_group_left[group] = ux_ < l_ ? ux_ : l_; row_group_right[group] = ux_ > r_ ? ux_ : r_; }
             }
             next_count++;
             if (is_shadow)
@@ -1979,6 +2116,27 @@ static void psp_gu_make_compose_key(const s32_video_gu_frame *frame, psp_gu_comp
     }
 }
 
+/* A layer the GE draws from the tile atlas: no texture of ours, the layer description is the command's handle */
+static bool psp_gu_queue_tile_layer(const s32_video_gu_tile_layer *layer, int width, Uint8 alpha, Uint8 priority)
+{
+    s32_psp_draw_command command;
+    if (!layer || width <= 0) return false;
+    memset(&command, 0, sizeof(command));
+    command.texture.handle = layer;
+    command.texture.flags = S32_PSP_TEXTURE_EXTERNAL;
+    command.source.w = command.destination.w = width;
+    command.source.h = command.destination.h = S32_VIDEO_HEIGHT;
+    command.priority = priority;
+    command.alpha = alpha;
+    command.blend = S32_PSP_BLEND_ALPHA;
+    if (!s32_psp_draw_queue_push(&psp_gu_draw_queue, &command))
+    {
+        psp_gu_draw_stats.rejected_commands++;
+        return false;
+    }
+    return true;
+}
+
 /* Convert one prepared native GU texture rectangle into the fixed command stream. */
 static bool psp_gu_queue_texture_copy(psp_gu_texture *texture, const SDL_Rect *source,
     const SDL_Rect *destination, Uint8 alpha, Uint8 priority)
@@ -2014,10 +2172,12 @@ static bool psp_gu_queue_texture_copy(psp_gu_texture *texture, const SDL_Rect *s
 }
 
 static bool psp_gu_native_submit_failed;
+static bool psp_gu_tile_submit_failed;
 static bool psp_gu_native_begin(void *userdata)
 {
     const s32_video_gu_frame *frame = (const s32_video_gu_frame *)userdata;
     psp_gu_native_submit_failed = false;
+    psp_gu_tile_submit_failed = false;
     return frame && s32_psp_video_begin_composition(frame->width, picture_width());
 }
 
@@ -2026,6 +2186,13 @@ static bool psp_gu_native_submit(void *userdata, const s32_psp_draw_command *com
     bool ok;
     psp_gu_texture *texture;
     (void)userdata;
+    if (command && (command->texture.flags & S32_PSP_TEXTURE_EXTERNAL) && command->texture.handle)
+    {
+        ok = s32_psp_video_draw_tile_layer(command->texture.handle, command->alpha);
+        psp_gu_native_submit_failed = !ok;
+        if (!ok) psp_gu_tile_submit_failed = true;
+        return ok;
+    }
     if (!command || command->texture.format != S32_PSP_TEXTURE_ABGR1555 ||
         !command->texture.pixels || command->blend != S32_PSP_BLEND_ALPHA ||
         (command->flags & (S32_PSP_DRAW_FLIP_X | S32_PSP_DRAW_FLIP_Y)))
@@ -2096,7 +2263,7 @@ static bool psp_gu_compose(const s32_video_gu_frame *frame, void *userdata)
     {
         const s32_video_gu_surface *surface = &frame->surfaces[i];
         if ((surface->is_sprite && surface->index >= 16) ||
-            (!surface->is_sprite && (surface->index >= 8 || !surface->pixels)))
+            (!surface->is_sprite && (surface->index >= 8 || (!surface->pixels && !surface->tile_layer))))
             goto fallback;
         if (!psp_gu_blend_mask_supported(frame, i))
         {
@@ -2211,6 +2378,18 @@ static bool psp_gu_compose(const s32_video_gu_frame *frame, void *userdata)
             }
             continue;
         }
+        else if (surface->tile_layer)
+        {
+            Uint8 alpha = 255;
+            if (surface->blend != 0)
+                alpha = (Uint8)(((7u - frame->blend_factor) * 255u + 4u) / 8u);
+            if (!psp_gu_queue_tile_layer(surface->tile_layer, frame->width, alpha, surface->priority))
+            {
+                fallback_reason = PSP_GU_FALLBACK_RENDER;
+                goto fallback;
+            }
+            continue;
+        }
         else
         {
             source_texture = psp_gu_layer_textures[surface->index];
@@ -2239,7 +2418,7 @@ static bool psp_gu_compose(const s32_video_gu_frame *frame, void *userdata)
         &(s32_psp_draw_backend){ frame, psp_gu_native_begin, psp_gu_native_submit, psp_gu_native_end },
         &psp_gu_draw_stats))
     {
-        fallback_reason = PSP_GU_FALLBACK_RENDER;
+        fallback_reason = psp_gu_tile_submit_failed ? PSP_GU_FALLBACK_TILE : PSP_GU_FALLBACK_RENDER;
         goto fallback;
     }
     {
@@ -2264,6 +2443,14 @@ static bool psp_gu_compose(const s32_video_gu_frame *frame, void *userdata)
     return true;
 
 fallback:
+    for (int i = 0; i < frame->surface_count; i++)
+        if (frame->surfaces[i].tile_layer)
+        {
+            /* no fallback: the layer exists only on the GE */
+            fprintf(stderr, "FATAL: GE composition with tile layers failed: %s\n", psp_gu_fallback_names[fallback_reason]);
+            fflush(stderr);
+            abort();
+        }
     if (submit_timer_active)
         psp_gu_submit_ticks += SDL_GetPerformanceCounter() - submit_started;
     psp_gu_last_compose_key_valid = false;
@@ -3157,6 +3344,10 @@ static void play_frame(void)
 
 	s32_fm_half_rate = settings.fm_half_rate;
 #ifdef __PSP__
+	if (settings.fm_half_rate)
+		s32_fm_half_rate = 2;    /* PSP: render FM once per four samples (clocking stays exact) */
+#endif
+#ifdef __PSP__
 	{
 		const uint64_t audio_chips_started = SDL_GetPerformanceCounter();
 		sound_chips_end_frame(s32_board.cycles);
@@ -3825,6 +4016,14 @@ static void log_pace(bool frame_made)
 					psp_gu_fallback_reasons[reason] = 0;
 				}
 				fputc('\n', stderr);
+				{
+					uint64_t tile_layers, tile_cells, cpu_frames[4];
+					s32_video_gu_tile_layers_read_reset(&tile_layers, &tile_cells, cpu_frames);
+					fprintf(stderr, "  GE tile layers: drawn %llu (%llu cells); frames by the CPU NBG0-3: %llu/%llu/%llu/%llu\n",
+						(unsigned long long)tile_layers, (unsigned long long)tile_cells,
+						(unsigned long long)cpu_frames[0], (unsigned long long)cpu_frames[1],
+						(unsigned long long)cpu_frames[2], (unsigned long long)cpu_frames[3]);
+				}
 				psp_gu_composed_frames = psp_gu_fallback_frames = psp_gu_direct_layer_frames = psp_gu_cached_target_frames = 0;
 				psp_gu_ge_blend_frames = psp_gu_ge_blended_surfaces = 0;
                 psp_gu_sprite_prepare_ticks = psp_gu_layer_upload_ticks = psp_gu_submit_ticks = 0;
@@ -3954,9 +4153,21 @@ static void log_pace(bool frame_made)
 static void on_frame_done(void)
 {
 #ifdef __PSP__
+	/* the first frames' stages, so a stall shows which one it was (each line is flushed) */
+	const bool boot_trace = program_frames() < 4;
+
+#define FRAME_STEP(what) do { if (boot_trace) { fprintf(stderr, "frame %llu: %s\n", \
+	(unsigned long long)program_frames(), what); fflush(stderr); } } while (0)
+	FRAME_STEP("done: display sample");
 	profile_display_sample();
+	FRAME_STEP("play_frame (sound)");
 #endif
 	play_frame();
+#ifdef __PSP__
+	/* The GE has been drawing since the frame was shown; the sound step above ran beside it. */
+	psp_gu_complete_pending();
+	FRAME_STEP("console / settings");
+#endif
 #ifdef SEGASONIC_CONSOLE
 	if (console_quit_requested())
 		longjmp(finished, 1);
@@ -3994,10 +4205,13 @@ static void on_frame_done(void)
 #endif
 	{
 		const uint64_t wait_started = SDL_GetPerformanceCounter();
+		FRAME_STEP("wait_for_frame");
 		wait_for_frame();
 		profile_wait_ticks += SDL_GetPerformanceCounter() - wait_started;
 	}
+	FRAME_STEP("plan_pictures");
 	plan_pictures();
+	FRAME_STEP("finished");
 #else
 	wait_for_frame();
 #endif
@@ -4095,6 +4309,8 @@ static game_data_result load_assets(const char *base, const char *saves, char *p
 	switch (s32_pager_open(path, 0))
 	{
 	case PAGER_OK:
+		/* the GE reads the tile atlas the CPU just wrote: it must be in memory, not in our data cache */
+		sceKernelDcacheWritebackInvalidateRange(s32_tile_atlas(), S32_TILE_ATLAS_PAGE_BYTES * 16u);
 		return GAME_DATA_LOADED;
 	case PAGER_MISSING:
 		return GAME_DATA_MISSING;
@@ -4336,7 +4552,7 @@ int main(int argc, char **argv)
 #if defined(SEGASONIC_CONSOLE) && !defined(__PSP__)
 	console_prepare_sprites(game_sprites, GAME_SPRITES_SIZE, game_program);    /* (the console's changes; PSP assets are prepared at build time) */
 #endif
-	s32_video_init(game_tiles, GAME_TILES_SIZE, SPRITES_ARRAY, GAME_SPRITES_SIZE);
+	s32_video_init(TILES_ARRAY, GAME_TILES_SIZE, SPRITES_ARRAY, GAME_SPRITES_SIZE);
 #ifdef __PSP__
 	s32_video_set_profile_observer(profile_video_phase);
 #endif
@@ -4351,21 +4567,36 @@ int main(int argc, char **argv)
 	s32_workers_start(SDL_min(SDL_GetCPUCount() - 1, 3));
 #endif
 	fprintf(stderr, "video: %d threads beside the game's\n", s32_workers_count());
+#ifdef __PSP__
+#define BOOT_STEP(what) do { fprintf(stderr, "boot: %s\n", what); fflush(stderr); } while (0)
+#else
+#define BOOT_STEP(what) ((void)0)
+#endif
+	BOOT_STEP("sound_chips_attach");
 	sound_chips_attach();
+	BOOT_STEP("sound_cpu_attach");
 	sound_cpu_attach();
+	BOOT_STEP("s32_init");
 	s32_init(game_program);
+	BOOT_STEP("load_eeprom");
 	load_eeprom();
+	BOOT_STEP("program_reset");
 	program_reset();
 	program_frame_done = on_frame_done;
 	next_frame = SDL_GetPerformanceCounter();
+	BOOT_STEP("program_run (game_entry -> reset code)");
 
 	if (!setjmp(finished))
 		program_run();
+	BOOT_STEP("program_run returned");
 
 	save_eeprom();
 #ifdef SEGASONIC_HANDHELD_KEYS
 	save_handheld_settings();
 	fflush(stderr);
+#endif
+#ifdef S32_FM_ME
+	s32_fm_me_stop();    /* (the Media Engine leaves its loop before the game's memory goes) */
 #endif
 #ifdef __PSP__
 	psp_audio_shutdown();

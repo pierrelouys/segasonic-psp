@@ -135,6 +135,10 @@ void s32_fm_generate(s32_fm *chip, int32_t out[2]);
    notes' highest overtones, and the sound is not the same sample for sample as s32_fm_generate's: out[0], out[1]
    the first sample, out[2], out[3] the second. */
 void s32_fm_generate_pair(s32_fm *chip, int32_t out[4]);
+/* Four samples, rendered once (s32_fm_half_rate >= 2) */
+void s32_fm_generate_quad(s32_fm *chip, int32_t out[8]);
+/* The same four samples, clocked as two pairs: the definition s32_fm_generate_quad must match (for the tests) */
+void s32_fm_generate_quad_reference(s32_fm *chip, int32_t out[8]);
 
 /* Set by the host (runtime/src/sound_chips.c): the board's chips use s32_fm_generate_pair while it is nonzero */
 extern int s32_fm_half_rate;

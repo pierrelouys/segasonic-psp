@@ -675,20 +675,30 @@ static int32_t clock_lfo(s32_fm *chip)
 	return field(chip->lfo_counter, 14, 1) ? -pm : pm;
 }
 
+/* Refresh only the channels whose registers changed (or all of them on the periodic refresh) */
+static void refresh_modified(s32_fm *chip, bool all)
+{
+	const uint32_t mask = all ? ALL_CHANNELS : chip->modified_channels;
+
+	for (int index = 0; index < S32_FM_CHANNELS; index++)
+		if (mask & (1u << index))
+		{
+			if (refresh_channel(chip, &chip->channels[index]))
+				chip->active_channels |= 1u << index;
+			else
+				chip->active_channels &= ~(1u << index);
+		}
+	chip->modified_channels = 0;
+	chip->refresh_count = 0;
+}
+
 static void clock_chip(s32_fm *chip)
 {
 	chip->total_clocks++;
 
 	/* a change to the registers, or 4097 samples without one, refreshes the channels */
 	if (chip->modified_channels != 0 || chip->refresh_count++ >= 4096)
-	{
-		chip->active_channels = 0;
-		for (int index = 0; index < S32_FM_CHANNELS; index++)
-			if (refresh_channel(chip, &chip->channels[index]))
-				chip->active_channels |= 1u << index;
-		chip->modified_channels = 0;
-		chip->refresh_count = 0;
-	}
+		refresh_modified(chip, chip->modified_channels == 0);
 
 	/* the envelopes step on one sample in three: the low two bits count 0, 1, 2 */
 	if (field(++chip->envelope_counter, 0, 2) == 3)
@@ -732,7 +742,14 @@ static void write_register(s32_fm *chip, uint32_t number, uint8_t data)
 		write_mode(chip, data);
 		return;
 	}
-	chip->modified_channels = ALL_CHANNELS;
+	if (number == 0x2a || number == 0x2b)
+		;    /* the DAC: not read by a channel refresh */
+	else if (number >= 0x30 && number < 0xb8 && (number & 3) != 3 && (number & 0xf8) != 0xa8 && (number & 0xfc) != 0xac)
+		chip->modified_channels |= 1u << ((number & 3) + ((number & 0x100) ? 3 : 0));
+	else if (number == REG_KEY && (number & 0x100) == 0 && (data & 3) != 3)
+		chip->modified_channels |= 1u << ((data & 3) + ((data & 4) ? 3 : 0));
+	else
+		chip->modified_channels = ALL_CHANNELS;
 
 	/* the frequencies: a write to the upper byte (0xA4-0xA6, 0xAC-0xAE) only latches it, the write to
 	   the lower byte takes it along; one latch for each half of the block, shared by both banks */
@@ -996,14 +1013,7 @@ static void clock_chip_pair(s32_fm *chip)
 
 	chip->total_clocks = (uint8_t)(chip->total_clocks + 2);
 	if (chip->modified_channels != 0 || (chip->refresh_count += 2) > 4096)
-	{
-		chip->active_channels = 0;
-		for (int index = 0; index < S32_FM_CHANNELS; index++)
-			if (refresh_channel(chip, &chip->channels[index]))
-				chip->active_channels |= 1u << index;
-		chip->modified_channels = 0;
-		chip->refresh_count = 0;
-	}
+		refresh_modified(chip, chip->modified_channels == 0);
 
 	for (int sample = 0; sample < 2; sample++)
 	{
@@ -1035,4 +1045,124 @@ void s32_fm_generate_pair(s32_fm *chip, int32_t out[4])
 	out[1] = (chip->last_output[1] + out[3]) >> 1;
 	chip->last_output[0] = out[2];
 	chip->last_output[1] = out[3];
+}
+
+/* An operator's four steps: exactly clock_operator_pair on samples 0-1 and then on 2-3. A steady operator (no SSG-EG,
+   no LFO PM) takes its envelope steps in order and its phase in one go; the quiet release of a pair, and the pair
+   boundary at which an operator may fall quiet, are judged as the pair path judges them. */
+static void clock_operator_quad(const s32_fm_channel *channel, s32_fm_operator *op,
+	const uint32_t counters[4], const bool fires[4], const int32_t lfo_pm[4])
+{
+	if (!(op->ssg_mode & 8) && op->step != STEP_FOLLOWS_LFO)
+	{
+		uint32_t moving = 0;    /* samples whose phase step counts */
+
+		for (int sample = 0; sample < 4; sample += 2)
+		{
+			if (op->stage == S32_FM_RELEASE && op->attenuation > QUIET)
+			{
+				if (op->attenuation != 0x3ff)
+				{
+					if (fires[sample])
+						clock_envelope(op, counters[sample] >> 2);
+					if (fires[sample + 1])
+						clock_envelope(op, counters[sample + 1] >> 2);
+				}
+				continue;
+			}
+			if (fires[sample])
+				clock_envelope(op, counters[sample] >> 2);
+			if (fires[sample + 1])
+				clock_envelope(op, counters[sample + 1] >> 2);
+			moving += 2;
+		}
+		op->phase += op->step * moving;
+		return;
+	}
+	clock_operator_pair(channel, op, counters, fires, lfo_pm);
+	clock_operator_pair(channel, op, counters + 2, fires + 2, lfo_pm + 2);
+}
+
+/* Four steps of the chip, the same as two clock_chip_pair calls: the channels are walked once, not twice. The one
+   thing that cannot be folded is the periodic refresh falling between the two pairs, which is left to them. */
+static void clock_chip_quad(s32_fm *chip)
+{
+	uint32_t counters[4];
+	bool fires[4];
+	int32_t lfo_pm[4];
+
+	if (chip->modified_channels == 0 && chip->refresh_count + 4 > 4096)
+	{
+		clock_chip_pair(chip);
+		clock_chip_pair(chip);
+		return;
+	}
+
+	chip->total_clocks = (uint8_t)(chip->total_clocks + 4);
+	if (chip->modified_channels != 0)
+	{
+		/* the first pair refreshes the changed channels and starts the count over; the second counts 2 */
+		refresh_modified(chip, false);
+		chip->refresh_count = 2;
+	}
+	else
+		chip->refresh_count += 4;
+
+	for (int sample = 0; sample < 4; sample++)
+	{
+		if (field(++chip->envelope_counter, 0, 2) == 3)
+			chip->envelope_counter++;
+		counters[sample] = chip->envelope_counter;
+		fires[sample] = field(chip->envelope_counter, 0, 2) == 0;
+		lfo_pm[sample] = clock_lfo(chip);
+	}
+
+	for (int index = 0; index < S32_FM_CHANNELS; index++)
+	{
+		s32_fm_channel *channel = &chip->channels[index];
+
+		channel->feedback[0] = channel->feedback[1] = channel->feedback_next;
+		if (!(chip->active_channels & (1u << index)))
+			continue;
+		for (int op = 0; op < 4; op++)
+			clock_operator_quad(channel, &channel->operators[op], counters, fires, lfo_pm);
+	}
+}
+
+/* The channels rendered for the last of four samples just clocked, the three before it interpolated from the
+   sample before them */
+static void finish_quad(s32_fm *chip, const int32_t last[2], int32_t out[8])
+{
+	int32_t now[2];
+
+	render_channels(chip, now);
+	for (int i = 0; i < 4; i++)
+	{
+		out[i * 2]     = last[0] + (((now[0] - last[0]) * (i + 1)) >> 2);
+		out[i * 2 + 1] = last[1] + (((now[1] - last[1]) * (i + 1)) >> 2);
+	}
+	chip->last_output[0] = now[0];
+	chip->last_output[1] = now[1];
+}
+
+/* Four samples at once: the chip is clocked exactly (envelopes, phases, LFO, timers), but the channels are only
+   rendered for the last of the four; the three before it are interpolated. Rendering (sine lookups, 4 operators x 6
+   channels) is the expensive part, so this costs roughly half of the pair path. out[0..7]: L,R for samples 1-4. */
+void s32_fm_generate_quad(s32_fm *chip, int32_t out[8])
+{
+	const int32_t last[2] = { chip->last_output[0], chip->last_output[1] };
+
+	clock_chip_quad(chip);
+	finish_quad(chip, last, out);
+}
+
+/* The same four samples made as two pairs and a render, the way s32_fm_generate_quad was written first: what the
+   folded clock has to match sample for sample (tools/test_ym3438_quad_fold.py) */
+void s32_fm_generate_quad_reference(s32_fm *chip, int32_t out[8])
+{
+	const int32_t last[2] = { chip->last_output[0], chip->last_output[1] };
+
+	clock_chip_pair(chip);
+	clock_chip_pair(chip);
+	finish_quad(chip, last, out);
 }

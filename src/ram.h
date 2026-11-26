@@ -26,7 +26,7 @@
 #define last_object_link_ADDRESS 0x207FE6u
 #define last_object_link RAM16(last_object_link_ADDRESS)
 #define type_spawn_cursor_ADDRESS 0x208000u
-#define type_spawn_cursor ((uint32_t *)ram(type_spawn_cursor_ADDRESS))
+#define type_spawn_cursor ((s32_u32 *)ram(type_spawn_cursor_ADDRESS))
 #define type_spawn_stage_ADDRESS 0x208006u
 #define type_spawn_stage RAM16(type_spawn_stage_ADDRESS)
 #define spawn_count_ADDRESS 0x208008u
@@ -354,7 +354,7 @@
 #define wall_editor_arrow_count_ADDRESS 0x209600u
 #define wall_editor_arrow_count RAM16S(wall_editor_arrow_count_ADDRESS)
 #define group_slots_ADDRESS 0x209F00u
-#define group_slots ((uint16_t *)ram(group_slots_ADDRESS))
+#define group_slots ((s32_u16 *)ram(group_slots_ADDRESS))
 #define nearby_floor_block_count_ADDRESS 0x209F80u
 #define nearby_floor_block_count RAM16(nearby_floor_block_count_ADDRESS)
 #define nearby_floor_blocks_ADDRESS 0x209F82u
@@ -630,7 +630,7 @@
 #define group_spawn_cursor_ADDRESS 0x20E55Cu
 #define group_spawn_cursor RAM32(group_spawn_cursor_ADDRESS)
 #define group_leaders_ADDRESS 0x20E562u
-#define group_leaders ((uint16_t *)ram(group_leaders_ADDRESS))
+#define group_leaders ((s32_u16 *)ram(group_leaders_ADDRESS))
 #define group_leader_1_ADDRESS 0x20E564u
 #define group_leader_1 RAM16(group_leader_1_ADDRESS)
 #define current_icicle_dropper_ADDRESS 0x20E566u
@@ -734,7 +734,7 @@
 #define fire_vent_cursor_ADDRESS 0x20E5D8u
 #define fire_vent_cursor RAM32(fire_vent_cursor_ADDRESS)
 #define lava_columns_ADDRESS 0x20E5DCu
-#define lava_columns ((uint16_t *)ram(lava_columns_ADDRESS))
+#define lava_columns ((s32_u16 *)ram(lava_columns_ADDRESS))
 #define players_finished_ADDRESS 0x20E5E0u
 #define players_finished ((uint8_t *)ram(players_finished_ADDRESS))
 #define goal_unlocked_ADDRESS 0x20E5E3u
@@ -824,7 +824,7 @@
 #define scene_object_ADDRESS 0x20E62Eu
 #define scene_object RAM16(scene_object_ADDRESS)
 #define rising_saws_ADDRESS 0x20E632u
-#define rising_saws ((uint16_t *)ram(rising_saws_ADDRESS))
+#define rising_saws ((s32_u16 *)ram(rising_saws_ADDRESS))
 #define rising_saw_1_ADDRESS 0x20E634u
 #define rising_saw_1 RAM16(rising_saw_1_ADDRESS)
 #define rising_saw_2_ADDRESS 0x20E636u
@@ -840,7 +840,7 @@
 #define event_1a_scroll_speed_ADDRESS 0x20E63Eu
 #define event_1a_scroll_speed RAM16(event_1a_scroll_speed_ADDRESS)
 #define player_carriers_ADDRESS 0x20E640u
-#define player_carriers ((uint16_t *)ram(player_carriers_ADDRESS))
+#define player_carriers ((s32_u16 *)ram(player_carriers_ADDRESS))
 #define intro_character_ADDRESS 0x20E646u
 #define intro_character RAM8S(intro_character_ADDRESS)
 #define event_1c_riding_ADDRESS 0x20E647u
@@ -916,7 +916,7 @@
 #define free_object_stack_ADDRESS 0x20E900u
 #define free_object_stack RAM16S(free_object_stack_ADDRESS)
 #define free_object_stack_2_ADDRESS 0x20EA10u
-#define free_object_stack_2 ((int16_t *)ram(free_object_stack_2_ADDRESS))
+#define free_object_stack_2 ((s32_s16 *)ram(free_object_stack_2_ADDRESS))
 #define sound_queue_read_ADDRESS 0x20ED80u
 #define sound_queue_read RAM8(sound_queue_read_ADDRESS)
 #define sound_queue_write_ADDRESS 0x20ED81u
@@ -1062,7 +1062,7 @@
 #define wall_spawn_cursor_ADDRESS 0x20F0B2u
 #define wall_spawn_cursor RAM32(wall_spawn_cursor_ADDRESS)
 #define trackball_step_sums_ADDRESS 0x20F0B6u
-#define trackball_step_sums ((uint16_t *)ram(trackball_step_sums_ADDRESS))
+#define trackball_step_sums ((s32_u16 *)ram(trackball_step_sums_ADDRESS))
 #define stage_init_flags_ADDRESS 0x20F0BCu
 #define stage_init_flags RAM32(stage_init_flags_ADDRESS)
 #define handler_spawn_cursor_ADDRESS 0x20F0DAu
@@ -1208,7 +1208,7 @@
 #define video_registers_latched_ADDRESS 0x20F2C2u
 #define video_registers_latched RAM16(video_registers_latched_ADDRESS)
 #define vram_script_dictionary_ADDRESS 0x20F300u
-#define vram_script_dictionary ((uint16_t *)ram(vram_script_dictionary_ADDRESS))
+#define vram_script_dictionary ((s32_u16 *)ram(vram_script_dictionary_ADDRESS))
 #define video_layer_opaque_latched_ADDRESS 0x20F302u
 #define video_layer_opaque_latched RAM8(video_layer_opaque_latched_ADDRESS)
 #define credit_pool_ADDRESS 0x20F400u
@@ -1566,7 +1566,7 @@
 
 /* data in the program ROM the code reads */
 #define system_mode_handlers_ADDRESS 0x000594u
-#define system_mode_handlers ((const uint32_t *)rom(system_mode_handlers_ADDRESS))
+#define system_mode_handlers ((const s32_u32 *)rom(system_mode_handlers_ADDRESS))
 #define attract_sequence_ADDRESS 0x0005B4u
 #define attract_sequence ((const uint8_t *)rom(attract_sequence_ADDRESS))
 #define mixer_defaults_ADDRESS 0x0005BCu
@@ -1576,19 +1576,19 @@
 #define mixer_default_nbg3_ADDRESS 0x0005E4u
 #define mixer_default_nbg3 ROM16(mixer_default_nbg3_ADDRESS)
 #define stage_events_ADDRESS 0x002492u
-#define stage_events ((const uint16_t *)rom(stage_events_ADDRESS))
+#define stage_events ((const s32_u16 *)rom(stage_events_ADDRESS))
 #define stage_link_points_ADDRESS 0x002520u
-#define stage_link_points ((const uint16_t *)rom(stage_link_points_ADDRESS))
+#define stage_link_points ((const s32_u16 *)rom(stage_link_points_ADDRESS))
 #define stage_order_ADDRESS 0x002639u
 #define stage_order ROM16(stage_order_ADDRESS)
 #define stage_select_cleared_values_ADDRESS 0x00265Bu
-#define stage_select_cleared_values ((const uint16_t *)rom(stage_select_cleared_values_ADDRESS))
+#define stage_select_cleared_values ((const s32_u16 *)rom(stage_select_cleared_values_ADDRESS))
 #define stage_start_sounds_ADDRESS 0x002681u
 #define stage_start_sounds ((const uint8_t *)rom(stage_start_sounds_ADDRESS))
 #define stage_layer_blending_ADDRESS 0x002694u
-#define stage_layer_blending ((const uint16_t *)rom(stage_layer_blending_ADDRESS))
+#define stage_layer_blending ((const s32_u16 *)rom(stage_layer_blending_ADDRESS))
 #define stage_name_banners_ADDRESS 0x0026CFu
-#define stage_name_banners ((const uint16_t *)rom(stage_name_banners_ADDRESS))
+#define stage_name_banners ((const s32_u16 *)rom(stage_name_banners_ADDRESS))
 #define cleared_banner_x_ADDRESS 0x0026F5u
 #define cleared_banner_x ROM16(cleared_banner_x_ADDRESS)
 #define cleared_banner_y_ADDRESS 0x0026F7u
@@ -1596,275 +1596,275 @@
 #define floor_4_slow_run_steps_ADDRESS 0x0050AFu
 #define floor_4_slow_run_steps ((const uint8_t *)rom(floor_4_slow_run_steps_ADDRESS))
 #define hud_name_positions_3p_ADDRESS 0x00CD12u
-#define hud_name_positions_3p ((const uint16_t *)rom(hud_name_positions_3p_ADDRESS))
+#define hud_name_positions_3p ((const s32_u16 *)rom(hud_name_positions_3p_ADDRESS))
 #define hud_name_positions_2p_ADDRESS 0x00CD18u
-#define hud_name_positions_2p ((const uint16_t *)rom(hud_name_positions_2p_ADDRESS))
+#define hud_name_positions_2p ((const s32_u16 *)rom(hud_name_positions_2p_ADDRESS))
 #define sink_depth_limits_ADDRESS 0x00E453u
-#define sink_depth_limits ((const int16_t *)rom(sink_depth_limits_ADDRESS))
+#define sink_depth_limits ((const s32_s16 *)rom(sink_depth_limits_ADDRESS))
 #define vine_scroll_stop_player_blocks_ADDRESS 0x00F07Bu
-#define vine_scroll_stop_player_blocks ((const uint32_t *)rom(vine_scroll_stop_player_blocks_ADDRESS))
+#define vine_scroll_stop_player_blocks ((const s32_u32 *)rom(vine_scroll_stop_player_blocks_ADDRESS))
 #define spike_panel_frame_sequence_ADDRESS 0x00F46Bu
 #define spike_panel_frame_sequence ((const uint8_t *)rom(spike_panel_frame_sequence_ADDRESS))
 #define spike_panel_step_durations_ADDRESS 0x00F474u
-#define spike_panel_step_durations ((const uint16_t *)rom(spike_panel_step_durations_ADDRESS))
+#define spike_panel_step_durations ((const s32_u16 *)rom(spike_panel_step_durations_ADDRESS))
 #define spike_panel_head_sprites_ADDRESS 0x00F49Eu
-#define spike_panel_head_sprites ((const uint16_t *)rom(spike_panel_head_sprites_ADDRESS))
+#define spike_panel_head_sprites ((const s32_u16 *)rom(spike_panel_head_sprites_ADDRESS))
 #define spike_panel_part_1_sprite_flags_ADDRESS 0x00F4FEu
-#define spike_panel_part_1_sprite_flags ((const uint16_t *)rom(spike_panel_part_1_sprite_flags_ADDRESS))
+#define spike_panel_part_1_sprite_flags ((const s32_u16 *)rom(spike_panel_part_1_sprite_flags_ADDRESS))
 #define spike_panel_part_1_sprites_ADDRESS 0x00F50Au
-#define spike_panel_part_1_sprites ((const uint16_t *)rom(spike_panel_part_1_sprites_ADDRESS))
+#define spike_panel_part_1_sprites ((const s32_u16 *)rom(spike_panel_part_1_sprites_ADDRESS))
 #define spike_panel_part_2_sprites_ADDRESS 0x00F52Eu
-#define spike_panel_part_2_sprites ((const uint16_t *)rom(spike_panel_part_2_sprites_ADDRESS))
+#define spike_panel_part_2_sprites ((const s32_u16 *)rom(spike_panel_part_2_sprites_ADDRESS))
 #define electric_pole_rise_frames_ADDRESS 0x00F736u
 #define electric_pole_rise_frames ((const uint8_t *)rom(electric_pole_rise_frames_ADDRESS))
 #define electric_pole_sprites_ADDRESS 0x00F741u
-#define electric_pole_sprites ((const uint16_t *)rom(electric_pole_sprites_ADDRESS))
+#define electric_pole_sprites ((const s32_u16 *)rom(electric_pole_sprites_ADDRESS))
 #define electric_pole_front_spark_sprites_ADDRESS 0x00F751u
-#define electric_pole_front_spark_sprites ((const uint16_t *)rom(electric_pole_front_spark_sprites_ADDRESS))
+#define electric_pole_front_spark_sprites ((const s32_u16 *)rom(electric_pole_front_spark_sprites_ADDRESS))
 #define electric_pole_side_spark_sprites_ADDRESS 0x00F75Fu
-#define electric_pole_side_spark_sprites ((const uint16_t *)rom(electric_pole_side_spark_sprites_ADDRESS))
+#define electric_pole_side_spark_sprites ((const s32_u16 *)rom(electric_pole_side_spark_sprites_ADDRESS))
 #define electric_pole_side_spark_offsets_x_ADDRESS 0x00F779u
-#define electric_pole_side_spark_offsets_x ((const int16_t *)rom(electric_pole_side_spark_offsets_x_ADDRESS))
+#define electric_pole_side_spark_offsets_x ((const s32_s16 *)rom(electric_pole_side_spark_offsets_x_ADDRESS))
 #define metal_wall_part_tables_ADDRESS 0x00FB08u
-#define metal_wall_part_tables ((const uint32_t *)rom(metal_wall_part_tables_ADDRESS))
+#define metal_wall_part_tables ((const s32_u32 *)rom(metal_wall_part_tables_ADDRESS))
 #define metal_wall_sprites_ADDRESS 0x00FB20u
-#define metal_wall_sprites ((const uint16_t *)rom(metal_wall_sprites_ADDRESS))
+#define metal_wall_sprites ((const s32_u16 *)rom(metal_wall_sprites_ADDRESS))
 #define metal_wall_dust_sprites_ADDRESS 0x00FBC0u
-#define metal_wall_dust_sprites ((const uint16_t *)rom(metal_wall_dust_sprites_ADDRESS))
+#define metal_wall_dust_sprites ((const s32_u16 *)rom(metal_wall_dust_sprites_ADDRESS))
 #define metal_wall_damage_frames_ADDRESS 0x00FBE0u
 #define metal_wall_damage_frames ((const uint8_t *)rom(metal_wall_damage_frames_ADDRESS))
 #define flame_machine_capsule_sprites_ADDRESS 0x01002Bu
-#define flame_machine_capsule_sprites ((const uint16_t *)rom(flame_machine_capsule_sprites_ADDRESS))
+#define flame_machine_capsule_sprites ((const s32_u16 *)rom(flame_machine_capsule_sprites_ADDRESS))
 #define flame_machine_hit_palettes_ADDRESS 0x010045u
-#define flame_machine_hit_palettes ((const uint16_t *)rom(flame_machine_hit_palettes_ADDRESS))
+#define flame_machine_hit_palettes ((const s32_u16 *)rom(flame_machine_hit_palettes_ADDRESS))
 #define flame_machine_rod_sprites_ADDRESS 0x010196u
-#define flame_machine_rod_sprites ((const uint16_t *)rom(flame_machine_rod_sprites_ADDRESS))
+#define flame_machine_rod_sprites ((const s32_u16 *)rom(flame_machine_rod_sprites_ADDRESS))
 #define flame_machine_back_wall_frames_ADDRESS 0x0101B8u
 #define flame_machine_back_wall_frames ((const uint8_t *)rom(flame_machine_back_wall_frames_ADDRESS))
 #define flame_machine_arm_sprites_ADDRESS 0x010351u
-#define flame_machine_arm_sprites ((const uint16_t *)rom(flame_machine_arm_sprites_ADDRESS))
+#define flame_machine_arm_sprites ((const s32_u16 *)rom(flame_machine_arm_sprites_ADDRESS))
 #define flame_machine_arm_part_sprites_ADDRESS 0x01036Bu
-#define flame_machine_arm_part_sprites ((const uint16_t *)rom(flame_machine_arm_part_sprites_ADDRESS))
+#define flame_machine_arm_part_sprites ((const s32_u16 *)rom(flame_machine_arm_part_sprites_ADDRESS))
 #define flame_machine_arm_frames_ADDRESS 0x010385u
 #define flame_machine_arm_frames ((const uint8_t *)rom(flame_machine_arm_frames_ADDRESS))
 #define flame_machine_cannon_hit_palettes_ADDRESS 0x01042Du
-#define flame_machine_cannon_hit_palettes ((const uint16_t *)rom(flame_machine_cannon_hit_palettes_ADDRESS))
+#define flame_machine_cannon_hit_palettes ((const s32_u16 *)rom(flame_machine_cannon_hit_palettes_ADDRESS))
 #define flame_machine_flame_frames_ADDRESS 0x01057Du
 #define flame_machine_flame_frames ((const uint8_t *)rom(flame_machine_flame_frames_ADDRESS))
 #define flame_machine_flame_sprites_ADDRESS 0x0105F4u
-#define flame_machine_flame_sprites ((const uint16_t *)rom(flame_machine_flame_sprites_ADDRESS))
+#define flame_machine_flame_sprites ((const s32_u16 *)rom(flame_machine_flame_sprites_ADDRESS))
 #define flame_machine_flame_shadow_sprites_ADDRESS 0x01060Au
-#define flame_machine_flame_shadow_sprites ((const uint16_t *)rom(flame_machine_flame_shadow_sprites_ADDRESS))
+#define flame_machine_flame_shadow_sprites ((const s32_u16 *)rom(flame_machine_flame_shadow_sprites_ADDRESS))
 #define flame_machine_flame_directions_ADDRESS 0x010610u
-#define flame_machine_flame_directions ((const uint16_t *)rom(flame_machine_flame_directions_ADDRESS))
+#define flame_machine_flame_directions ((const s32_u16 *)rom(flame_machine_flame_directions_ADDRESS))
 #define spiked_disc_sprites_ADDRESS 0x0107AFu
-#define spiked_disc_sprites ((const uint16_t *)rom(spiked_disc_sprites_ADDRESS))
+#define spiked_disc_sprites ((const s32_u16 *)rom(spiked_disc_sprites_ADDRESS))
 #define treadmill_belt_sprites_ADDRESS 0x010B84u
-#define treadmill_belt_sprites ((const uint16_t *)rom(treadmill_belt_sprites_ADDRESS))
+#define treadmill_belt_sprites ((const s32_u16 *)rom(treadmill_belt_sprites_ADDRESS))
 #define treadmill_lift_forces_ADDRESS 0x010B94u
-#define treadmill_lift_forces ((const uint32_t *)rom(treadmill_lift_forces_ADDRESS))
+#define treadmill_lift_forces ((const s32_u32 *)rom(treadmill_lift_forces_ADDRESS))
 #define treadmill_player_blocks_ADDRESS 0x010BD0u
-#define treadmill_player_blocks ((const uint32_t *)rom(treadmill_player_blocks_ADDRESS))
+#define treadmill_player_blocks ((const s32_u32 *)rom(treadmill_player_blocks_ADDRESS))
 #define treadmill_roller_sprites_ADDRESS 0x010C43u
-#define treadmill_roller_sprites ((const uint16_t *)rom(treadmill_roller_sprites_ADDRESS))
+#define treadmill_roller_sprites ((const s32_u16 *)rom(treadmill_roller_sprites_ADDRESS))
 #define treadmill_roller_part_sprites_ADDRESS 0x010C4Bu
-#define treadmill_roller_part_sprites ((const uint16_t *)rom(treadmill_roller_part_sprites_ADDRESS))
+#define treadmill_roller_part_sprites ((const s32_u16 *)rom(treadmill_roller_part_sprites_ADDRESS))
 #define flame_jet_nozzle_sprites_ADDRESS 0x010FDAu
-#define flame_jet_nozzle_sprites ((const uint16_t *)rom(flame_jet_nozzle_sprites_ADDRESS))
+#define flame_jet_nozzle_sprites ((const s32_u16 *)rom(flame_jet_nozzle_sprites_ADDRESS))
 #define flame_jet_flame_sprites_ADDRESS 0x0111A5u
-#define flame_jet_flame_sprites ((const uint16_t *)rom(flame_jet_flame_sprites_ADDRESS))
+#define flame_jet_flame_sprites ((const s32_u16 *)rom(flame_jet_flame_sprites_ADDRESS))
 #define push_crate_break_sprites_ADDRESS 0x0113F9u
-#define push_crate_break_sprites ((const uint16_t *)rom(push_crate_break_sprites_ADDRESS))
+#define push_crate_break_sprites ((const s32_u16 *)rom(push_crate_break_sprites_ADDRESS))
 #define push_crate_push_angles_ADDRESS 0x0113FFu
-#define push_crate_push_angles ((const uint32_t *)rom(push_crate_push_angles_ADDRESS))
+#define push_crate_push_angles ((const s32_u32 *)rom(push_crate_push_angles_ADDRESS))
 #define ice_launcher_sprites_ADDRESS 0x011E18u
-#define ice_launcher_sprites ((const uint16_t *)rom(ice_launcher_sprites_ADDRESS))
+#define ice_launcher_sprites ((const s32_u16 *)rom(ice_launcher_sprites_ADDRESS))
 #define ice_launcher_frame_durations_ADDRESS 0x011E34u
-#define ice_launcher_frame_durations ((const uint16_t *)rom(ice_launcher_frame_durations_ADDRESS))
+#define ice_launcher_frame_durations ((const s32_u16 *)rom(ice_launcher_frame_durations_ADDRESS))
 #define ice_cube_speeds_ADDRESS 0x011E3Eu
-#define ice_cube_speeds ((const uint16_t *)rom(ice_cube_speeds_ADDRESS))
+#define ice_cube_speeds ((const s32_u16 *)rom(ice_cube_speeds_ADDRESS))
 #define ice_launcher_frames_ADDRESS 0x011E48u
 #define ice_launcher_frames ((const uint8_t *)rom(ice_launcher_frames_ADDRESS))
 #define wall_pad_frames_ADDRESS 0x01205Bu
 #define wall_pad_frames ((const uint8_t *)rom(wall_pad_frames_ADDRESS))
 #define wall_pad_sprites_ADDRESS 0x012066u
-#define wall_pad_sprites ((const uint16_t *)rom(wall_pad_sprites_ADDRESS))
+#define wall_pad_sprites ((const s32_u16 *)rom(wall_pad_sprites_ADDRESS))
 #define wall_pad_frame_durations_ADDRESS 0x012070u
-#define wall_pad_frame_durations ((const uint16_t *)rom(wall_pad_frame_durations_ADDRESS))
+#define wall_pad_frame_durations ((const s32_u16 *)rom(wall_pad_frame_durations_ADDRESS))
 #define whirlwind_sprites_ADDRESS 0x0122F1u
-#define whirlwind_sprites ((const uint16_t *)rom(whirlwind_sprites_ADDRESS))
+#define whirlwind_sprites ((const s32_u16 *)rom(whirlwind_sprites_ADDRESS))
 #define whirlwind_vanish_sprites_ADDRESS 0x0122F9u
-#define whirlwind_vanish_sprites ((const uint16_t *)rom(whirlwind_vanish_sprites_ADDRESS))
+#define whirlwind_vanish_sprites ((const s32_u16 *)rom(whirlwind_vanish_sprites_ADDRESS))
 #define centipede_head_frames_ADDRESS 0x012726u
-#define centipede_head_frames ((const uint16_t *)rom(centipede_head_frames_ADDRESS))
+#define centipede_head_frames ((const s32_u16 *)rom(centipede_head_frames_ADDRESS))
 #define sand_puff_frames_ADDRESS 0x012736u
-#define sand_puff_frames ((const uint16_t *)rom(sand_puff_frames_ADDRESS))
+#define sand_puff_frames ((const s32_u16 *)rom(sand_puff_frames_ADDRESS))
 #define centipede_tail_frames_ADDRESS 0x01273Cu
-#define centipede_tail_frames ((const uint16_t *)rom(centipede_tail_frames_ADDRESS))
+#define centipede_tail_frames ((const s32_u16 *)rom(centipede_tail_frames_ADDRESS))
 #define crawler_head_frames_ADDRESS 0x012AD0u
-#define crawler_head_frames ((const uint16_t *)rom(crawler_head_frames_ADDRESS))
+#define crawler_head_frames ((const s32_u16 *)rom(crawler_head_frames_ADDRESS))
 #define crawler_tail_frames_ADDRESS 0x012AD4u
-#define crawler_tail_frames ((const uint16_t *)rom(crawler_tail_frames_ADDRESS))
+#define crawler_tail_frames ((const s32_u16 *)rom(crawler_tail_frames_ADDRESS))
 #define crawler_segment_frames_ADDRESS 0x012AE4u
-#define crawler_segment_frames ((const uint16_t *)rom(crawler_segment_frames_ADDRESS))
+#define crawler_segment_frames ((const s32_u16 *)rom(crawler_segment_frames_ADDRESS))
 #define eggman_booth_frames_ADDRESS 0x012C35u
-#define eggman_booth_frames ((const uint16_t *)rom(eggman_booth_frames_ADDRESS))
+#define eggman_booth_frames ((const s32_u16 *)rom(eggman_booth_frames_ADDRESS))
 #define eggman_booth_frame_durations_ADDRESS 0x012C53u
 #define eggman_booth_frame_durations ((const uint8_t *)rom(eggman_booth_frame_durations_ADDRESS))
 #define eggman_booth_steps_ADDRESS 0x012C62u
 #define eggman_booth_steps ((const uint8_t *)rom(eggman_booth_steps_ADDRESS))
 #define wall_piece_frames_ADDRESS 0x012CFCu
-#define wall_piece_frames ((const uint16_t *)rom(wall_piece_frames_ADDRESS))
+#define wall_piece_frames ((const s32_u16 *)rom(wall_piece_frames_ADDRESS))
 #define shaking_block_frames_ADDRESS 0x012E3Cu
-#define shaking_block_frames ((const uint16_t *)rom(shaking_block_frames_ADDRESS))
+#define shaking_block_frames ((const s32_u16 *)rom(shaking_block_frames_ADDRESS))
 #define sand_rock_crumble_frames_ADDRESS 0x012F9Du
-#define sand_rock_crumble_frames ((const uint16_t *)rom(sand_rock_crumble_frames_ADDRESS))
+#define sand_rock_crumble_frames ((const s32_u16 *)rom(sand_rock_crumble_frames_ADDRESS))
 #define snow_mound_burst_frames_ADDRESS 0x0131E9u
-#define snow_mound_burst_frames ((const uint16_t *)rom(snow_mound_burst_frames_ADDRESS))
+#define snow_mound_burst_frames ((const s32_u16 *)rom(snow_mound_burst_frames_ADDRESS))
 #define rock_wall_break_frames_ADDRESS 0x0133AFu
-#define rock_wall_break_frames ((const uint16_t *)rom(rock_wall_break_frames_ADDRESS))
+#define rock_wall_break_frames ((const s32_u16 *)rom(rock_wall_break_frames_ADDRESS))
 #define rock_wall_sparkle_frames_ADDRESS 0x0133CBu
-#define rock_wall_sparkle_frames ((const uint16_t *)rom(rock_wall_sparkle_frames_ADDRESS))
+#define rock_wall_sparkle_frames ((const s32_u16 *)rom(rock_wall_sparkle_frames_ADDRESS))
 #define rock_wall_glint_steps_ADDRESS 0x0133FFu
 #define rock_wall_glint_steps ((const uint8_t *)rom(rock_wall_glint_steps_ADDRESS))
 #define rock_wall_glint_frames_ADDRESS 0x013413u
-#define rock_wall_glint_frames ((const uint16_t *)rom(rock_wall_glint_frames_ADDRESS))
+#define rock_wall_glint_frames ((const s32_u16 *)rom(rock_wall_glint_frames_ADDRESS))
 #define eggman_teleport_steps_ADDRESS 0x0134E5u
 #define eggman_teleport_steps ((const uint8_t *)rom(eggman_teleport_steps_ADDRESS))
 #define eggman_teleport_frames_ADDRESS 0x013541u
-#define eggman_teleport_frames ((const uint16_t *)rom(eggman_teleport_frames_ADDRESS))
+#define eggman_teleport_frames ((const s32_u16 *)rom(eggman_teleport_frames_ADDRESS))
 #define eggman_teleport_durations_ADDRESS 0x013581u
-#define eggman_teleport_durations ((const uint16_t *)rom(eggman_teleport_durations_ADDRESS))
+#define eggman_teleport_durations ((const s32_u16 *)rom(eggman_teleport_durations_ADDRESS))
 #define sand_arch_spray_frames_ADDRESS 0x0138BDu
-#define sand_arch_spray_frames ((const uint16_t *)rom(sand_arch_spray_frames_ADDRESS))
+#define sand_arch_spray_frames ((const s32_u16 *)rom(sand_arch_spray_frames_ADDRESS))
 #define fence_arc_flags_ADDRESS 0x013A8Du
-#define fence_arc_flags ((const uint16_t *)rom(fence_arc_flags_ADDRESS))
+#define fence_arc_flags ((const s32_u16 *)rom(fence_arc_flags_ADDRESS))
 #define fence_arc_frames_ADDRESS 0x013AA5u
-#define fence_arc_frames ((const uint16_t *)rom(fence_arc_frames_ADDRESS))
+#define fence_arc_frames ((const s32_u16 *)rom(fence_arc_frames_ADDRESS))
 #define mine_bubble_frames_ADDRESS 0x013B3Fu
-#define mine_bubble_frames ((const uint16_t *)rom(mine_bubble_frames_ADDRESS))
+#define mine_bubble_frames ((const s32_u16 *)rom(mine_bubble_frames_ADDRESS))
 #define mine_bubble_frames_2_ADDRESS 0x013B67u
-#define mine_bubble_frames_2 ((const uint16_t *)rom(mine_bubble_frames_2_ADDRESS))
+#define mine_bubble_frames_2 ((const s32_u16 *)rom(mine_bubble_frames_2_ADDRESS))
 #define mine_sink_steps_ADDRESS 0x013EC7u
 #define mine_sink_steps ((const uint8_t *)rom(mine_sink_steps_ADDRESS))
 #define mine_frames_ADDRESS 0x013ECFu
-#define mine_frames ((const uint16_t *)rom(mine_frames_ADDRESS))
+#define mine_frames ((const s32_u16 *)rom(mine_frames_ADDRESS))
 #define underwater_explosion_frames_ADDRESS 0x013ED9u
-#define underwater_explosion_frames ((const uint16_t *)rom(underwater_explosion_frames_ADDRESS))
+#define underwater_explosion_frames ((const s32_u16 *)rom(underwater_explosion_frames_ADDRESS))
 #define underwater_explosion_durations_ADDRESS 0x013F05u
 #define underwater_explosion_durations ((const uint8_t *)rom(underwater_explosion_durations_ADDRESS))
 #define mine_flash_steps_ADDRESS 0x013F1Bu
 #define mine_flash_steps ((const uint8_t *)rom(mine_flash_steps_ADDRESS))
 #define mine_flash_palettes_ADDRESS 0x013F27u
-#define mine_flash_palettes ((const uint16_t *)rom(mine_flash_palettes_ADDRESS))
+#define mine_flash_palettes ((const s32_u16 *)rom(mine_flash_palettes_ADDRESS))
 #define mine_splash_frames_ADDRESS 0x013FF8u
-#define mine_splash_frames ((const uint16_t *)rom(mine_splash_frames_ADDRESS))
+#define mine_splash_frames ((const s32_u16 *)rom(mine_splash_frames_ADDRESS))
 #define mine_splash_spray_frames_ADDRESS 0x01402Cu
-#define mine_splash_spray_frames ((const uint16_t *)rom(mine_splash_spray_frames_ADDRESS))
+#define mine_splash_spray_frames ((const s32_u16 *)rom(mine_splash_spray_frames_ADDRESS))
 #define eggman_talk_steps_ADDRESS 0x014255u
 #define eggman_talk_steps ((const uint8_t *)rom(eggman_talk_steps_ADDRESS))
 #define eggman_press_durations_ADDRESS 0x01425Fu
-#define eggman_press_durations ((const uint16_t *)rom(eggman_press_durations_ADDRESS))
+#define eggman_press_durations ((const s32_u16 *)rom(eggman_press_durations_ADDRESS))
 #define eggman_talk_frames_ADDRESS 0x01426Du
-#define eggman_talk_frames ((const uint16_t *)rom(eggman_talk_frames_ADDRESS))
+#define eggman_talk_frames ((const s32_u16 *)rom(eggman_talk_frames_ADDRESS))
 #define eggman_press_frames_ADDRESS 0x014273u
-#define eggman_press_frames ((const uint16_t *)rom(eggman_press_frames_ADDRESS))
+#define eggman_press_frames ((const s32_u16 *)rom(eggman_press_frames_ADDRESS))
 #define eggman_run_frames_ADDRESS 0x014281u
-#define eggman_run_frames ((const uint16_t *)rom(eggman_run_frames_ADDRESS))
+#define eggman_run_frames ((const s32_u16 *)rom(eggman_run_frames_ADDRESS))
 #define eggman_scene_texts_ADDRESS 0x014291u
 #define eggman_scene_texts ((const uint8_t *)rom(eggman_scene_texts_ADDRESS))
 #define eggman_scene_text_durations_ADDRESS 0x014294u
-#define eggman_scene_text_durations ((const uint16_t *)rom(eggman_scene_text_durations_ADDRESS))
+#define eggman_scene_text_durations ((const s32_u16 *)rom(eggman_scene_text_durations_ADDRESS))
 #define eggman_scene_sounds_ADDRESS 0x01429Au
-#define eggman_scene_sounds ((const uint16_t *)rom(eggman_scene_sounds_ADDRESS))
+#define eggman_scene_sounds ((const s32_u16 *)rom(eggman_scene_sounds_ADDRESS))
 #define button_box_steps_ADDRESS 0x014345u
 #define button_box_steps ((const uint8_t *)rom(button_box_steps_ADDRESS))
 #define button_box_durations_ADDRESS 0x014368u
-#define button_box_durations ((const uint16_t *)rom(button_box_durations_ADDRESS))
+#define button_box_durations ((const s32_u16 *)rom(button_box_durations_ADDRESS))
 #define button_box_frames_ADDRESS 0x0143AEu
-#define button_box_frames ((const uint16_t *)rom(button_box_frames_ADDRESS))
+#define button_box_frames ((const s32_u16 *)rom(button_box_frames_ADDRESS))
 #define lid_trap_close_steps_ADDRESS 0x014647u
 #define lid_trap_close_steps ((const uint8_t *)rom(lid_trap_close_steps_ADDRESS))
 #define lid_trap_lid_frames_ADDRESS 0x01464Bu
-#define lid_trap_lid_frames ((const uint16_t *)rom(lid_trap_lid_frames_ADDRESS))
+#define lid_trap_lid_frames ((const s32_u16 *)rom(lid_trap_lid_frames_ADDRESS))
 #define turtle_swim_frames_ADDRESS 0x014917u
-#define turtle_swim_frames ((const uint16_t *)rom(turtle_swim_frames_ADDRESS))
+#define turtle_swim_frames ((const s32_u16 *)rom(turtle_swim_frames_ADDRESS))
 #define turtle_head_steps_ADDRESS 0x014937u
 #define turtle_head_steps ((const uint8_t *)rom(turtle_head_steps_ADDRESS))
 #define turtle_head_frames_ADDRESS 0x014947u
-#define turtle_head_frames ((const uint16_t *)rom(turtle_head_frames_ADDRESS))
+#define turtle_head_frames ((const s32_u16 *)rom(turtle_head_frames_ADDRESS))
 #define turtle_swim_speeds_ADDRESS 0x014951u
-#define turtle_swim_speeds ((const uint16_t *)rom(turtle_swim_speeds_ADDRESS))
+#define turtle_swim_speeds ((const s32_u16 *)rom(turtle_swim_speeds_ADDRESS))
 #define eel_head_frames_ADDRESS 0x014FB8u
-#define eel_head_frames ((const uint16_t *)rom(eel_head_frames_ADDRESS))
+#define eel_head_frames ((const s32_u16 *)rom(eel_head_frames_ADDRESS))
 #define eel_head_retract_frames_ADDRESS 0x014FBEu
-#define eel_head_retract_frames ((const uint16_t *)rom(eel_head_retract_frames_ADDRESS))
+#define eel_head_retract_frames ((const s32_u16 *)rom(eel_head_retract_frames_ADDRESS))
 #define eel_head_extend_frames_ADDRESS 0x014FC6u
-#define eel_head_extend_frames ((const uint16_t *)rom(eel_head_extend_frames_ADDRESS))
+#define eel_head_extend_frames ((const s32_u16 *)rom(eel_head_extend_frames_ADDRESS))
 #define eel_part_frames_ADDRESS 0x014FCCu
-#define eel_part_frames ((const uint16_t *)rom(eel_part_frames_ADDRESS))
+#define eel_part_frames ((const s32_u16 *)rom(eel_part_frames_ADDRESS))
 #define eel_part_steps_ADDRESS 0x01500Au
 #define eel_part_steps ((const uint8_t *)rom(eel_part_steps_ADDRESS))
 #define eel_part_frames_2_ADDRESS 0x015022u
-#define eel_part_frames_2 ((const uint16_t *)rom(eel_part_frames_2_ADDRESS))
+#define eel_part_frames_2 ((const s32_u16 *)rom(eel_part_frames_2_ADDRESS))
 #define breakable_panel_break_frames_ADDRESS 0x015180u
-#define breakable_panel_break_frames ((const uint16_t *)rom(breakable_panel_break_frames_ADDRESS))
+#define breakable_panel_break_frames ((const s32_u16 *)rom(breakable_panel_break_frames_ADDRESS))
 #define breakable_panel_glow_steps_ADDRESS 0x0151A2u
 #define breakable_panel_glow_steps ((const uint8_t *)rom(breakable_panel_glow_steps_ADDRESS))
 #define breakable_panel_glow_palettes_ADDRESS 0x0151BFu
-#define breakable_panel_glow_palettes ((const uint16_t *)rom(breakable_panel_glow_palettes_ADDRESS))
+#define breakable_panel_glow_palettes ((const s32_u16 *)rom(breakable_panel_glow_palettes_ADDRESS))
 #define white_puff_frames_ADDRESS 0x015239u
-#define white_puff_frames ((const uint16_t *)rom(white_puff_frames_ADDRESS))
+#define white_puff_frames ((const s32_u16 *)rom(white_puff_frames_ADDRESS))
 #define checker_pad_frames_ADDRESS 0x0152A0u
-#define checker_pad_frames ((const uint16_t *)rom(checker_pad_frames_ADDRESS))
+#define checker_pad_frames ((const s32_u16 *)rom(checker_pad_frames_ADDRESS))
 #define static_triangle_frames_ADDRESS 0x01533Bu
-#define static_triangle_frames ((const uint16_t *)rom(static_triangle_frames_ADDRESS))
+#define static_triangle_frames ((const s32_u16 *)rom(static_triangle_frames_ADDRESS))
 #define eel_den_collapse_frames_ADDRESS 0x015814u
-#define eel_den_collapse_frames ((const uint16_t *)rom(eel_den_collapse_frames_ADDRESS))
+#define eel_den_collapse_frames ((const s32_u16 *)rom(eel_den_collapse_frames_ADDRESS))
 #define stage_block_map_widths_ADDRESS 0x017C49u
 #define stage_block_map_widths ((const uint8_t *)rom(stage_block_map_widths_ADDRESS))
 #define stage_block_maps_ADDRESS 0x017C5Cu
-#define stage_block_maps ((const uint16_t *)rom(stage_block_maps_ADDRESS))
+#define stage_block_maps ((const s32_u16 *)rom(stage_block_maps_ADDRESS))
 #define stage_section_directions_x_ADDRESS 0x01884Au
-#define stage_section_directions_x ((const uint16_t *)rom(stage_section_directions_x_ADDRESS))
+#define stage_section_directions_x ((const s32_u16 *)rom(stage_section_directions_x_ADDRESS))
 #define stage_section_directions_y_ADDRESS 0x018870u
-#define stage_section_directions_y ((const uint16_t *)rom(stage_section_directions_y_ADDRESS))
+#define stage_section_directions_y ((const s32_u16 *)rom(stage_section_directions_y_ADDRESS))
 #define stage_section_limits_x_ADDRESS 0x018DFAu
-#define stage_section_limits_x ((const uint16_t *)rom(stage_section_limits_x_ADDRESS))
+#define stage_section_limits_x ((const s32_u16 *)rom(stage_section_limits_x_ADDRESS))
 #define stage_section_limits_y_ADDRESS 0x018E20u
-#define stage_section_limits_y ((const uint16_t *)rom(stage_section_limits_y_ADDRESS))
+#define stage_section_limits_y ((const s32_u16 *)rom(stage_section_limits_y_ADDRESS))
 #define stage_section_ends_ADDRESS 0x0193E0u
-#define stage_section_ends ((const uint16_t *)rom(stage_section_ends_ADDRESS))
+#define stage_section_ends ((const s32_u16 *)rom(stage_section_ends_ADDRESS))
 #define stage_scroll_ends_ADDRESS 0x0196ECu
-#define stage_scroll_ends ((const uint16_t *)rom(stage_scroll_ends_ADDRESS))
+#define stage_scroll_ends ((const s32_u16 *)rom(stage_scroll_ends_ADDRESS))
 #define stage_initial_tile_sets_ADDRESS 0x019712u
-#define stage_initial_tile_sets ((const uint16_t *)rom(stage_initial_tile_sets_ADDRESS))
+#define stage_initial_tile_sets ((const s32_u16 *)rom(stage_initial_tile_sets_ADDRESS))
 #define stage_camera_origins_x_ADDRESS 0x01975Au
-#define stage_camera_origins_x ((const int16_t *)rom(stage_camera_origins_x_ADDRESS))
+#define stage_camera_origins_x ((const s32_s16 *)rom(stage_camera_origins_x_ADDRESS))
 #define stage_camera_origins_y_ADDRESS 0x019780u
-#define stage_camera_origins_y ((const int16_t *)rom(stage_camera_origins_y_ADDRESS))
+#define stage_camera_origins_y ((const s32_s16 *)rom(stage_camera_origins_y_ADDRESS))
 #define stage_view_offsets_x_ADDRESS 0x0197A6u
-#define stage_view_offsets_x ((const uint16_t *)rom(stage_view_offsets_x_ADDRESS))
+#define stage_view_offsets_x ((const s32_u16 *)rom(stage_view_offsets_x_ADDRESS))
 #define stage_view_offsets_y_ADDRESS 0x0197CCu
-#define stage_view_offsets_y ((const uint16_t *)rom(stage_view_offsets_y_ADDRESS))
+#define stage_view_offsets_y ((const s32_u16 *)rom(stage_view_offsets_y_ADDRESS))
 #define stage_scroll_modes_ADDRESS 0x0197F2u
-#define stage_scroll_modes ((const uint16_t *)rom(stage_scroll_modes_ADDRESS))
+#define stage_scroll_modes ((const s32_u16 *)rom(stage_scroll_modes_ADDRESS))
 #define stage_fast_scroll_ranges_ADDRESS 0x01A128u
-#define stage_fast_scroll_ranges ((const uint16_t *)rom(stage_fast_scroll_ranges_ADDRESS))
+#define stage_fast_scroll_ranges ((const s32_u16 *)rom(stage_fast_scroll_ranges_ADDRESS))
 #define stage_section_speeds_ADDRESS 0x01A162u
-#define stage_section_speeds ((const uint16_t *)rom(stage_section_speeds_ADDRESS))
+#define stage_section_speeds ((const s32_u16 *)rom(stage_section_speeds_ADDRESS))
 #define stage_section_follow_speeds_ADDRESS 0x01A565u
-#define stage_section_follow_speeds ((const uint16_t *)rom(stage_section_follow_speeds_ADDRESS))
+#define stage_section_follow_speeds ((const s32_u16 *)rom(stage_section_follow_speeds_ADDRESS))
 #define stage_section_unused_ADDRESS 0x01A667u
-#define stage_section_unused ((const uint32_t *)rom(stage_section_unused_ADDRESS))
+#define stage_section_unused ((const s32_u32 *)rom(stage_section_unused_ADDRESS))
 #define stage_tile_sets_ADDRESS 0x01A695u
-#define stage_tile_sets ((const uint32_t *)rom(stage_tile_sets_ADDRESS))
+#define stage_tile_sets ((const s32_u32 *)rom(stage_tile_sets_ADDRESS))
 #define scroll_skip_value_lists_ADDRESS 0x01AD04u
-#define scroll_skip_value_lists ((const uint32_t *)rom(scroll_skip_value_lists_ADDRESS))
+#define scroll_skip_value_lists ((const s32_u32 *)rom(scroll_skip_value_lists_ADDRESS))
 #define scroll_skip_last_points_ADDRESS 0x01AD10u
-#define scroll_skip_last_points ((const uint16_t *)rom(scroll_skip_last_points_ADDRESS))
+#define scroll_skip_last_points ((const s32_u16 *)rom(scroll_skip_last_points_ADDRESS))
 #define stage_palette_sets_ADDRESS 0x01B174u
-#define stage_palette_sets ((const uint32_t *)rom(stage_palette_sets_ADDRESS))
+#define stage_palette_sets ((const s32_u32 *)rom(stage_palette_sets_ADDRESS))
 #define stage_tile_bank_bits_ADDRESS 0x01B1C0u
 #define stage_tile_bank_bits ROM8(stage_tile_bank_bits_ADDRESS)
 #define stage_layer_priorities_ADDRESS 0x01B231u
@@ -1872,15 +1872,15 @@
 #define stage_layer_disables_ADDRESS 0x01B27Du
 #define stage_layer_disables ((const uint8_t *)rom(stage_layer_disables_ADDRESS))
 #define stage_rowscroll_settings_ADDRESS 0x01B290u
-#define stage_rowscroll_settings ((const uint16_t *)rom(stage_rowscroll_settings_ADDRESS))
+#define stage_rowscroll_settings ((const s32_u16 *)rom(stage_rowscroll_settings_ADDRESS))
 #define stage_nbg3_widths_ADDRESS 0x01BADAu
 #define stage_nbg3_widths ((const uint8_t *)rom(stage_nbg3_widths_ADDRESS))
 #define stage_nbg3_block_maps_ADDRESS 0x01BAEDu
-#define stage_nbg3_block_maps ((const uint32_t *)rom(stage_nbg3_block_maps_ADDRESS))
+#define stage_nbg3_block_maps ((const s32_u32 *)rom(stage_nbg3_block_maps_ADDRESS))
 #define ending_road_frames_ADDRESS 0x01C825u
-#define ending_road_frames ((const uint16_t *)rom(ending_road_frames_ADDRESS))
+#define ending_road_frames ((const s32_u16 *)rom(ending_road_frames_ADDRESS))
 #define stage_template_spawns_ADDRESS 0x01F206u
-#define stage_template_spawns ((const uint16_t *)rom(stage_template_spawns_ADDRESS))
+#define stage_template_spawns ((const s32_u16 *)rom(stage_template_spawns_ADDRESS))
 #define stage_object_templates_ADDRESS 0x01F4D2u
 #define stage_object_templates ROM16(stage_object_templates_ADDRESS)
 #define stage_template_0_sprite_frame_ADDRESS 0x01F4D4u
@@ -1908,77 +1908,77 @@
 #define stage_template_0_hitbox_height_ADDRESS 0x01F4EAu
 #define stage_template_0_hitbox_height ROM16(stage_template_0_hitbox_height_ADDRESS)
 #define stage_spawns_by_handler_ADDRESS 0x081224u
-#define stage_spawns_by_handler ((const uint16_t *)rom(stage_spawns_by_handler_ADDRESS))
+#define stage_spawns_by_handler ((const s32_u16 *)rom(stage_spawns_by_handler_ADDRESS))
 #define spiked_roller_kinds_ADDRESS 0x082066u
-#define spiked_roller_kinds ((const uint16_t *)rom(spiked_roller_kinds_ADDRESS))
+#define spiked_roller_kinds ((const s32_u16 *)rom(spiked_roller_kinds_ADDRESS))
 #define spiked_roller_layouts_ADDRESS 0x08219Cu
 #define spiked_roller_layouts ROM8(spiked_roller_layouts_ADDRESS)
 #define spiked_roller_part_frames_ADDRESS 0x0821DCu
 #define spiked_roller_part_frames ROM8(spiked_roller_part_frames_ADDRESS)
 #define catapult_launch_delays_ADDRESS 0x08224Au
-#define catapult_launch_delays ((const uint16_t *)rom(catapult_launch_delays_ADDRESS))
+#define catapult_launch_delays ((const s32_u16 *)rom(catapult_launch_delays_ADDRESS))
 #define spiked_roller_frames_ADDRESS 0x0822D2u
-#define spiked_roller_frames ((const uint16_t *)rom(spiked_roller_frames_ADDRESS))
+#define spiked_roller_frames ((const s32_u16 *)rom(spiked_roller_frames_ADDRESS))
 #define spiked_roller_animation_speeds_ADDRESS 0x0822E4u
 #define spiked_roller_animation_speeds ((const uint8_t *)rom(spiked_roller_animation_speeds_ADDRESS))
 #define spiked_roller_event_coords_ADDRESS 0x082302u
-#define spiked_roller_event_coords ((const uint16_t *)rom(spiked_roller_event_coords_ADDRESS))
+#define spiked_roller_event_coords ((const s32_u16 *)rom(spiked_roller_event_coords_ADDRESS))
 #define spiked_roller_events_ADDRESS 0x082306u
-#define spiked_roller_events ((const uint16_t *)rom(spiked_roller_events_ADDRESS))
+#define spiked_roller_events ((const s32_u16 *)rom(spiked_roller_events_ADDRESS))
 #define roller_wall_fragment_count_ADDRESS 0x08234Cu
 #define roller_wall_fragment_count ROM16(roller_wall_fragment_count_ADDRESS)
 #define spiked_roller_rumble_delays_ADDRESS 0x082396u
 #define spiked_roller_rumble_delays ((const uint8_t *)rom(spiked_roller_rumble_delays_ADDRESS))
 #define fireball_emitter_lists_ADDRESS 0x083185u
-#define fireball_emitter_lists ((const uint16_t *)rom(fireball_emitter_lists_ADDRESS))
+#define fireball_emitter_lists ((const s32_u16 *)rom(fireball_emitter_lists_ADDRESS))
 #define fireball_types_ADDRESS 0x0832B9u
 #define fireball_types ROM16(fireball_types_ADDRESS)
 #define door_fragments_ADDRESS 0x08334Fu
 #define door_fragments ROM16(door_fragments_ADDRESS)
 #define object_steps_ADDRESS 0x08340Du
-#define object_steps ((const uint16_t *)rom(object_steps_ADDRESS))
+#define object_steps ((const s32_u16 *)rom(object_steps_ADDRESS))
 #define floor_sign_sprites_ADDRESS 0x084FA7u
-#define floor_sign_sprites ((const uint16_t *)rom(floor_sign_sprites_ADDRESS))
+#define floor_sign_sprites ((const s32_u16 *)rom(floor_sign_sprites_ADDRESS))
 #define bubble_heights_ADDRESS 0x08518Du
-#define bubble_heights ((const uint16_t *)rom(bubble_heights_ADDRESS))
+#define bubble_heights ((const s32_u16 *)rom(bubble_heights_ADDRESS))
 #define pacer_end_positions_ADDRESS 0x08519Bu
-#define pacer_end_positions ((const uint16_t *)rom(pacer_end_positions_ADDRESS))
+#define pacer_end_positions ((const s32_u16 *)rom(pacer_end_positions_ADDRESS))
 #define spawns_with_next_handler_ADDRESS 0x08530Du
 #define spawns_with_next_handler ROM16(spawns_with_next_handler_ADDRESS)
 #define fire_vent_blast_palettes_ADDRESS 0x085CF7u
-#define fire_vent_blast_palettes ((const uint16_t *)rom(fire_vent_blast_palettes_ADDRESS))
+#define fire_vent_blast_palettes ((const s32_u16 *)rom(fire_vent_blast_palettes_ADDRESS))
 #define scenery_sprite_kinds_ADDRESS 0x085D1Fu
-#define scenery_sprite_kinds ((const uint16_t *)rom(scenery_sprite_kinds_ADDRESS))
+#define scenery_sprite_kinds ((const s32_u16 *)rom(scenery_sprite_kinds_ADDRESS))
 #define eggman_speech_scripts_ADDRESS 0x085DE3u
-#define eggman_speech_scripts ((const uint16_t *)rom(eggman_speech_scripts_ADDRESS))
+#define eggman_speech_scripts ((const s32_u16 *)rom(eggman_speech_scripts_ADDRESS))
 #define ram_target_debris_count_ADDRESS 0x085ED3u
 #define ram_target_debris_count ROM16(ram_target_debris_count_ADDRESS)
 #define group_leader_hold_records_ADDRESS 0x085F4Du
-#define group_leader_hold_records ((const uint16_t *)rom(group_leader_hold_records_ADDRESS))
+#define group_leader_hold_records ((const s32_u16 *)rom(group_leader_hold_records_ADDRESS))
 #define burning_boulder_roll_rates_ADDRESS 0x087B79u
 #define burning_boulder_roll_rates ((const uint8_t *)rom(burning_boulder_roll_rates_ADDRESS))
 #define scene_carrier_records_ADDRESS 0x087BD9u
-#define scene_carrier_records ((const uint16_t *)rom(scene_carrier_records_ADDRESS))
+#define scene_carrier_records ((const s32_u16 *)rom(scene_carrier_records_ADDRESS))
 #define fire_trench_flame_heights_ADDRESS 0x087C43u
-#define fire_trench_flame_heights ((const uint16_t *)rom(fire_trench_flame_heights_ADDRESS))
+#define fire_trench_flame_heights ((const s32_u16 *)rom(fire_trench_flame_heights_ADDRESS))
 #define ember_emitter_end_positions_ADDRESS 0x087CD1u
-#define ember_emitter_end_positions ((const uint16_t *)rom(ember_emitter_end_positions_ADDRESS))
+#define ember_emitter_end_positions ((const s32_u16 *)rom(ember_emitter_end_positions_ADDRESS))
 #define lava_steam_puff_count_ADDRESS 0x087D4Fu
 #define lava_steam_puff_count ROM16(lava_steam_puff_count_ADDRESS)
 #define icicle_dropper_records_ADDRESS 0x088F35u
-#define icicle_dropper_records ((const uint16_t *)rom(icicle_dropper_records_ADDRESS))
+#define icicle_dropper_records ((const s32_u16 *)rom(icicle_dropper_records_ADDRESS))
 #define ice_floor_floors_ADDRESS 0x0890B9u
-#define ice_floor_floors ((const uint32_t *)rom(ice_floor_floors_ADDRESS))
+#define ice_floor_floors ((const s32_u32 *)rom(ice_floor_floors_ADDRESS))
 #define sand_stream_frames_ADDRESS 0x08A612u
-#define sand_stream_frames ((const uint16_t *)rom(sand_stream_frames_ADDRESS))
+#define sand_stream_frames ((const s32_u16 *)rom(sand_stream_frames_ADDRESS))
 #define tornado_column_top_frames_ADDRESS 0x08A6B4u
-#define tornado_column_top_frames ((const uint16_t *)rom(tornado_column_top_frames_ADDRESS))
+#define tornado_column_top_frames ((const s32_u16 *)rom(tornado_column_top_frames_ADDRESS))
 #define tornado_records_ADDRESS 0x08A6C0u
-#define tornado_records ((const uint16_t *)rom(tornado_records_ADDRESS))
+#define tornado_records ((const s32_u16 *)rom(tornado_records_ADDRESS))
 #define fire_front_paths_ADDRESS 0x08BDA1u
-#define fire_front_paths ((const uint16_t *)rom(fire_front_paths_ADDRESS))
+#define fire_front_paths ((const s32_u16 *)rom(fire_front_paths_ADDRESS))
 #define biting_head_paths_ADDRESS 0x08BE25u
-#define biting_head_paths ((const uint16_t *)rom(biting_head_paths_ADDRESS))
+#define biting_head_paths ((const s32_u16 *)rom(biting_head_paths_ADDRESS))
 #define biting_head_frames_ADDRESS 0x08BE5Fu
 #define biting_head_frames ROM16(biting_head_frames_ADDRESS)
 #define biting_head_move_frames_ADDRESS 0x08BE61u
@@ -1992,83 +1992,83 @@
 #define brick_wall_dust_ADDRESS 0x08BFABu
 #define brick_wall_dust ROM16(brick_wall_dust_ADDRESS)
 #define rising_saw_paths_ADDRESS 0x08C001u
-#define rising_saw_paths ((const uint16_t *)rom(rising_saw_paths_ADDRESS))
+#define rising_saw_paths ((const s32_u16 *)rom(rising_saw_paths_ADDRESS))
 #define grate_step_debris_ADDRESS 0x08C0E9u
 #define grate_step_debris ROM16(grate_step_debris_ADDRESS)
 #define geyser_row_patterns_ADDRESS 0x08D862u
-#define geyser_row_patterns ((const uint16_t *)rom(geyser_row_patterns_ADDRESS))
+#define geyser_row_patterns ((const s32_u16 *)rom(geyser_row_patterns_ADDRESS))
 #define geyser_fronts_ADDRESS 0x08D89Au
-#define geyser_fronts ((const uint16_t *)rom(geyser_fronts_ADDRESS))
+#define geyser_fronts ((const s32_u16 *)rom(geyser_fronts_ADDRESS))
 #define river_raft_spawners_ADDRESS 0x08D9AAu
-#define river_raft_spawners ((const uint16_t *)rom(river_raft_spawners_ADDRESS))
+#define river_raft_spawners ((const s32_u16 *)rom(river_raft_spawners_ADDRESS))
 #define river_raft_fall_palettes_ADDRESS 0x08DAE6u
-#define river_raft_fall_palettes ((const uint16_t *)rom(river_raft_fall_palettes_ADDRESS))
+#define river_raft_fall_palettes ((const s32_u16 *)rom(river_raft_fall_palettes_ADDRESS))
 #define player_block_offsets_ADDRESS 0x08E2D5u
-#define player_block_offsets ((const uint32_t *)rom(player_block_offsets_ADDRESS))
+#define player_block_offsets ((const s32_u32 *)rom(player_block_offsets_ADDRESS))
 #define distance_to_player_offsets_ADDRESS 0x08E2E1u
-#define distance_to_player_offsets ((const uint16_t *)rom(distance_to_player_offsets_ADDRESS))
+#define distance_to_player_offsets ((const s32_u16 *)rom(distance_to_player_offsets_ADDRESS))
 #define direction_to_player_offsets_ADDRESS 0x08E2E7u
-#define direction_to_player_offsets ((const uint16_t *)rom(direction_to_player_offsets_ADDRESS))
+#define direction_to_player_offsets ((const s32_u16 *)rom(direction_to_player_offsets_ADDRESS))
 #define explosion_frames_ADDRESS 0x08E4D2u
-#define explosion_frames ((const uint16_t *)rom(explosion_frames_ADDRESS))
+#define explosion_frames ((const s32_u16 *)rom(explosion_frames_ADDRESS))
 #define debris_frames_ADDRESS 0x08E87Eu
-#define debris_frames ((const uint16_t *)rom(debris_frames_ADDRESS))
+#define debris_frames ((const s32_u16 *)rom(debris_frames_ADDRESS))
 #define text_frames_ADDRESS 0x08E9C9u
-#define text_frames ((const uint16_t *)rom(text_frames_ADDRESS))
+#define text_frames ((const s32_u16 *)rom(text_frames_ADDRESS))
 #define ranking_initial_fields_ADDRESS 0x08EF7Fu
-#define ranking_initial_fields ((const uint16_t *)rom(ranking_initial_fields_ADDRESS))
+#define ranking_initial_fields ((const s32_u16 *)rom(ranking_initial_fields_ADDRESS))
 #define ranking_letter_sprites_ADDRESS 0x08EF85u
-#define ranking_letter_sprites ((const uint16_t *)rom(ranking_letter_sprites_ADDRESS))
+#define ranking_letter_sprites ((const s32_u16 *)rom(ranking_letter_sprites_ADDRESS))
 #define ranking_entry_x_ADDRESS 0x08EFDDu
-#define ranking_entry_x ((const uint16_t *)rom(ranking_entry_x_ADDRESS))
+#define ranking_entry_x ((const s32_u16 *)rom(ranking_entry_x_ADDRESS))
 #define ranking_entry_trackballs_ADDRESS 0x08EFE9u
-#define ranking_entry_trackballs ((const uint32_t *)rom(ranking_entry_trackballs_ADDRESS))
+#define ranking_entry_trackballs ((const s32_u32 *)rom(ranking_entry_trackballs_ADDRESS))
 #define ranking_entry_buttons_ADDRESS 0x08EFF5u
 #define ranking_entry_buttons ((const uint8_t *)rom(ranking_entry_buttons_ADDRESS))
 #define ranking_entry_blocks_ADDRESS 0x08F0CFu
-#define ranking_entry_blocks ((const uint32_t *)rom(ranking_entry_blocks_ADDRESS))
+#define ranking_entry_blocks ((const s32_u32 *)rom(ranking_entry_blocks_ADDRESS))
 #define default_ranking_ADDRESS 0x08F1B5u
 #define default_ranking ROM8(default_ranking_ADDRESS)
 #define ranking_portrait_frames_ADDRESS 0x08F876u
-#define ranking_portrait_frames ((const uint32_t *)rom(ranking_portrait_frames_ADDRESS))
+#define ranking_portrait_frames ((const s32_u32 *)rom(ranking_portrait_frames_ADDRESS))
 #define ranking_portrait_palettes_ADDRESS 0x08F972u
-#define ranking_portrait_palettes ((const uint16_t *)rom(ranking_portrait_palettes_ADDRESS))
+#define ranking_portrait_palettes ((const s32_u16 *)rom(ranking_portrait_palettes_ADDRESS))
 #define ranking_name_sprites_ADDRESS 0x08F978u
-#define ranking_name_sprites ((const uint16_t *)rom(ranking_name_sprites_ADDRESS))
+#define ranking_name_sprites ((const s32_u16 *)rom(ranking_name_sprites_ADDRESS))
 #define ranking_stage_sprites_ADDRESS 0x08F984u
-#define ranking_stage_sprites ((const uint16_t *)rom(ranking_stage_sprites_ADDRESS))
+#define ranking_stage_sprites ((const s32_u16 *)rom(ranking_stage_sprites_ADDRESS))
 #define chooser_idle_steps_ADDRESS 0x09031Du
 #define chooser_idle_steps ((const uint8_t *)rom(chooser_idle_steps_ADDRESS))
 #define chooser_portrait_frames_ADDRESS 0x090321u
-#define chooser_portrait_frames ((const uint16_t *)rom(chooser_portrait_frames_ADDRESS))
+#define chooser_portrait_frames ((const s32_u16 *)rom(chooser_portrait_frames_ADDRESS))
 #define chooser_portrait_palettes_ADDRESS 0x090339u
-#define chooser_portrait_palettes ((const uint16_t *)rom(chooser_portrait_palettes_ADDRESS))
+#define chooser_portrait_palettes ((const s32_u16 *)rom(chooser_portrait_palettes_ADDRESS))
 #define chooser_x_by_player_ADDRESS 0x09033Fu
-#define chooser_x_by_player ((const uint16_t *)rom(chooser_x_by_player_ADDRESS))
+#define chooser_x_by_player ((const s32_u16 *)rom(chooser_x_by_player_ADDRESS))
 #define chooser_trackball_offsets_ADDRESS 0x09034Bu
-#define chooser_trackball_offsets ((const uint16_t *)rom(chooser_trackball_offsets_ADDRESS))
+#define chooser_trackball_offsets ((const s32_u16 *)rom(chooser_trackball_offsets_ADDRESS))
 #define chooser_button_bits_ADDRESS 0x090351u
 #define chooser_button_bits ((const uint8_t *)rom(chooser_button_bits_ADDRESS))
 #define chooser_player_labels_ADDRESS 0x090357u
-#define chooser_player_labels ((const uint16_t *)rom(chooser_player_labels_ADDRESS))
+#define chooser_player_labels ((const s32_u16 *)rom(chooser_player_labels_ADDRESS))
 #define character_name_sprites_ADDRESS 0x09035Du
-#define character_name_sprites ((const uint16_t *)rom(character_name_sprites_ADDRESS))
+#define character_name_sprites ((const s32_u16 *)rom(character_name_sprites_ADDRESS))
 #define join_chooser_portraits_ADDRESS 0x090363u
-#define join_chooser_portraits ((const uint16_t *)rom(join_chooser_portraits_ADDRESS))
+#define join_chooser_portraits ((const s32_u16 *)rom(join_chooser_portraits_ADDRESS))
 #define join_chooser_palettes_ADDRESS 0x090369u
-#define join_chooser_palettes ((const uint16_t *)rom(join_chooser_palettes_ADDRESS))
+#define join_chooser_palettes ((const s32_u16 *)rom(join_chooser_palettes_ADDRESS))
 #define player_select_title_palettes_ADDRESS 0x09037Bu
-#define player_select_title_palettes ((const uint16_t *)rom(player_select_title_palettes_ADDRESS))
+#define player_select_title_palettes ((const s32_u16 *)rom(player_select_title_palettes_ADDRESS))
 #define join_chooser_blocks_ADDRESS 0x090395u
-#define join_chooser_blocks ((const uint32_t *)rom(join_chooser_blocks_ADDRESS))
+#define join_chooser_blocks ((const s32_u32 *)rom(join_chooser_blocks_ADDRESS))
 #define wall_spawns_ADDRESS 0x0903A2u
-#define wall_spawns ((const uint16_t *)rom(wall_spawns_ADDRESS))
+#define wall_spawns ((const s32_u16 *)rom(wall_spawns_ADDRESS))
 #define wall_kind_second_sprites_ADDRESS 0x090A84u
-#define wall_kind_second_sprites ((const int16_t *)rom(wall_kind_second_sprites_ADDRESS))
+#define wall_kind_second_sprites ((const s32_s16 *)rom(wall_kind_second_sprites_ADDRESS))
 #define object_group_spawns_ADDRESS 0x0920F9u
-#define object_group_spawns ((const uint16_t *)rom(object_group_spawns_ADDRESS))
+#define object_group_spawns ((const s32_u16 *)rom(object_group_spawns_ADDRESS))
 #define stage_record_spawns_ADDRESS 0x093EC9u
-#define stage_record_spawns ((const uint16_t *)rom(stage_record_spawns_ADDRESS))
+#define stage_record_spawns ((const s32_u16 *)rom(stage_record_spawns_ADDRESS))
 #define stage_object_records_2_ADDRESS 0x093F59u
 #define stage_object_records_2 ROM16(stage_object_records_2_ADDRESS)
 #define rope_plank_frame_ADDRESS 0x093F5Bu
@@ -2094,7 +2094,7 @@
 #define stage_00_rock_count_ADDRESS 0x0955A0u
 #define stage_00_rock_count ROM16(stage_00_rock_count_ADDRESS)
 #define stage_00_geyser_column_sprites_ADDRESS 0x095676u
-#define stage_00_geyser_column_sprites ((const uint16_t *)rom(stage_00_geyser_column_sprites_ADDRESS))
+#define stage_00_geyser_column_sprites ((const s32_u16 *)rom(stage_00_geyser_column_sprites_ADDRESS))
 #define falling_rock_count_ADDRESS 0x0956A8u
 #define falling_rock_count ROM16(falling_rock_count_ADDRESS)
 #define event_1a_first_scroll_mode_ADDRESS 0x095940u
@@ -2102,23 +2102,23 @@
 #define event_1a_first_scroll_speed_ADDRESS 0x095942u
 #define event_1a_first_scroll_speed ROM16(event_1a_first_scroll_speed_ADDRESS)
 #define escape_countdown_digits_ADDRESS 0x095962u
-#define escape_countdown_digits ((const uint16_t *)rom(escape_countdown_digits_ADDRESS))
+#define escape_countdown_digits ((const s32_u16 *)rom(escape_countdown_digits_ADDRESS))
 #define window_wipe_default_left_ADDRESS 0x0967FBu
 #define window_wipe_default_left ROM16(window_wipe_default_left_ADDRESS)
 #define window_wipe_default_top_ADDRESS 0x096804u
 #define window_wipe_default_top ROM16(window_wipe_default_top_ADDRESS)
 #define map_number_badge_sprites_ADDRESS 0x096C21u
-#define map_number_badge_sprites ((const uint16_t *)rom(map_number_badge_sprites_ADDRESS))
+#define map_number_badge_sprites ((const s32_u16 *)rom(map_number_badge_sprites_ADDRESS))
 #define stage_map_markers_ADDRESS 0x096CB5u
 #define stage_map_markers ((const uint8_t *)rom(stage_map_markers_ADDRESS))
 #define stage_map_trails_ADDRESS 0x096CC8u
-#define stage_map_trails ((const uint32_t *)rom(stage_map_trails_ADDRESS))
+#define stage_map_trails ((const s32_u32 *)rom(stage_map_trails_ADDRESS))
 #define map_eggman_gesture_frames_ADDRESS 0x096D78u
 #define map_eggman_gesture_frames ROM8S(map_eggman_gesture_frames_ADDRESS)
 #define stage_map_icons_ADDRESS 0x096D87u
-#define stage_map_icons ((const uint16_t *)rom(stage_map_icons_ADDRESS))
+#define stage_map_icons ((const s32_u16 *)rom(stage_map_icons_ADDRESS))
 #define next_stage_map_icons_ADDRESS 0x096DA9u
-#define next_stage_map_icons ((const uint16_t *)rom(next_stage_map_icons_ADDRESS))
+#define next_stage_map_icons ((const s32_u16 *)rom(next_stage_map_icons_ADDRESS))
 #define stage_map_sounds_1_ADDRESS 0x096DCBu
 #define stage_map_sounds_1 ((const uint8_t *)rom(stage_map_sounds_1_ADDRESS))
 #define stage_map_sounds_2_ADDRESS 0x096DDDu
@@ -2128,37 +2128,37 @@
 #define title_sonic_rise_heights_ADDRESS 0x096E0Fu
 #define title_sonic_rise_heights ((const uint8_t *)rom(title_sonic_rise_heights_ADDRESS))
 #define title_ray_frames_ADDRESS 0x097316u
-#define title_ray_frames ((const uint16_t *)rom(title_ray_frames_ADDRESS))
+#define title_ray_frames ((const s32_u16 *)rom(title_ray_frames_ADDRESS))
 #define title_mighty_frames_ADDRESS 0x097330u
-#define title_mighty_frames ((const uint16_t *)rom(title_mighty_frames_ADDRESS))
+#define title_mighty_frames ((const s32_u16 *)rom(title_mighty_frames_ADDRESS))
 #define stage_ring_bonus_percents_ADDRESS 0x09864Eu
 #define stage_ring_bonus_percents ((const uint8_t *)rom(stage_ring_bonus_percents_ADDRESS))
 #define stage_ring_counts_ADDRESS 0x09865Fu
 #define stage_ring_counts ((const uint8_t *)rom(stage_ring_counts_ADDRESS))
 #define ring_tally_blink_palettes_ADDRESS 0x098900u
-#define ring_tally_blink_palettes ((const uint16_t *)rom(ring_tally_blink_palettes_ADDRESS))
+#define ring_tally_blink_palettes ((const s32_u16 *)rom(ring_tally_blink_palettes_ADDRESS))
 #define percent_digit_sprites_ADDRESS 0x098908u
-#define percent_digit_sprites ((const uint16_t *)rom(percent_digit_sprites_ADDRESS))
+#define percent_digit_sprites ((const s32_u16 *)rom(percent_digit_sprites_ADDRESS))
 #define ring_tally_character_sounds_ADDRESS 0x098E7Du
 #define ring_tally_character_sounds ((const uint8_t *)rom(ring_tally_character_sounds_ADDRESS))
 #define ring_tally_backdrop_palettes_ADDRESS 0x098E80u
-#define ring_tally_backdrop_palettes ((const uint16_t *)rom(ring_tally_backdrop_palettes_ADDRESS))
+#define ring_tally_backdrop_palettes ((const s32_u16 *)rom(ring_tally_backdrop_palettes_ADDRESS))
 #define ring_tally_digits_ADDRESS 0x098E8Eu
-#define ring_tally_digits ((const uint16_t *)rom(ring_tally_digits_ADDRESS))
+#define ring_tally_digits ((const s32_u16 *)rom(ring_tally_digits_ADDRESS))
 #define ring_tally_portraits_ADDRESS 0x098EA2u
-#define ring_tally_portraits ((const uint32_t *)rom(ring_tally_portraits_ADDRESS))
+#define ring_tally_portraits ((const s32_u32 *)rom(ring_tally_portraits_ADDRESS))
 #define picture_chain_step_jumps_ADDRESS 0x099C6Au
-#define picture_chain_step_jumps ((const uint32_t *)rom(picture_chain_step_jumps_ADDRESS))
+#define picture_chain_step_jumps ((const s32_u32 *)rom(picture_chain_step_jumps_ADDRESS))
 #define angle_octants_ADDRESS 0x09A666u
-#define angle_octants ((const uint16_t *)rom(angle_octants_ADDRESS))
+#define angle_octants ((const s32_u16 *)rom(angle_octants_ADDRESS))
 #define video_register_defaults_ADDRESS 0x09A676u
 #define video_register_defaults ROM16(video_register_defaults_ADDRESS)
 #define attract_sound_mask_ADDRESS 0x09A692u
-#define attract_sound_mask ((const uint32_t *)rom(attract_sound_mask_ADDRESS))
+#define attract_sound_mask ((const s32_u32 *)rom(attract_sound_mask_ADDRESS))
 #define eeprom_defaults_ADDRESS 0x09C580u
 #define eeprom_defaults ROM8(eeprom_defaults_ADDRESS)
 #define ram_test_patterns_ADDRESS 0x09ED5Cu
-#define ram_test_patterns ((const uint32_t *)rom(ram_test_patterns_ADDRESS))
+#define ram_test_patterns ((const s32_u32 *)rom(ram_test_patterns_ADDRESS))
 #define rom_checksums_ADDRESS 0x09F08Cu
 #define rom_checksums ROM16(rom_checksums_ADDRESS)
 #define rom_checksum_ic8_ADDRESS 0x09F08Eu
@@ -2170,29 +2170,29 @@
 #define common_start_prompt_position_ADDRESS 0x09FFCCu
 #define common_start_prompt_position ROM16(common_start_prompt_position_ADDRESS)
 #define start_prompt_positions_3p_ADDRESS 0x09FFCEu
-#define start_prompt_positions_3p ((const uint16_t *)rom(start_prompt_positions_3p_ADDRESS))
+#define start_prompt_positions_3p ((const s32_u16 *)rom(start_prompt_positions_3p_ADDRESS))
 #define start_prompt_position_p2_ADDRESS 0x09FFD0u
 #define start_prompt_position_p2 ROM16(start_prompt_position_p2_ADDRESS)
 #define start_prompt_position_p3_ADDRESS 0x09FFD2u
 #define start_prompt_position_p3 ROM16(start_prompt_position_p3_ADDRESS)
 #define start_prompt_positions_2p_ADDRESS 0x09FFD4u
-#define start_prompt_positions_2p ((const uint16_t *)rom(start_prompt_positions_2p_ADDRESS))
+#define start_prompt_positions_2p ((const s32_u16 *)rom(start_prompt_positions_2p_ADDRESS))
 #define common_credit_position_ADDRESS 0x09FFD8u
 #define common_credit_position ROM16(common_credit_position_ADDRESS)
 #define credit_positions_3p_ADDRESS 0x09FFDAu
-#define credit_positions_3p ((const uint16_t *)rom(credit_positions_3p_ADDRESS))
+#define credit_positions_3p ((const s32_u16 *)rom(credit_positions_3p_ADDRESS))
 #define credit_position_p2_ADDRESS 0x09FFDCu
 #define credit_position_p2 ROM16(credit_position_p2_ADDRESS)
 #define credit_position_p3_ADDRESS 0x09FFDEu
 #define credit_position_p3 ROM16(credit_position_p3_ADDRESS)
 #define credit_positions_2p_ADDRESS 0x09FFE0u
-#define credit_positions_2p ((const uint16_t *)rom(credit_positions_2p_ADDRESS))
+#define credit_positions_2p ((const s32_u16 *)rom(credit_positions_2p_ADDRESS))
 #define stage_spawns_by_type_ADDRESS 0x100168u
-#define stage_spawns_by_type ((const uint32_t *)rom(stage_spawns_by_type_ADDRESS))
+#define stage_spawns_by_type ((const s32_u32 *)rom(stage_spawns_by_type_ADDRESS))
 #define sine_table_ADDRESS 0x101632u
-#define sine_table ((const int16_t *)rom(sine_table_ADDRESS))
+#define sine_table ((const s32_s16 *)rom(sine_table_ADDRESS))
 #define cosine_table_ADDRESS 0x101832u
-#define cosine_table ((const int16_t *)rom(cosine_table_ADDRESS))
+#define cosine_table ((const s32_s16 *)rom(cosine_table_ADDRESS))
 #define sine_of_300_ADDRESS 0x101C32u
 #define sine_of_300 ROM16S(sine_of_300_ADDRESS)
 #define cosine_of_300_ADDRESS 0x101E32u
@@ -2204,19 +2204,19 @@
 #define fraction_slash_bottom_rows_ADDRESS 0x104BCEu
 #define fraction_slash_bottom_rows ROM32(fraction_slash_bottom_rows_ADDRESS)
 #define stage_floor_blocks_ADDRESS 0x10B6CCu
-#define stage_floor_blocks ((const uint16_t *)rom(stage_floor_blocks_ADDRESS))
+#define stage_floor_blocks ((const s32_u16 *)rom(stage_floor_blocks_ADDRESS))
 #define floor_slope_factors_ADDRESS 0x10DF46u
-#define floor_slope_factors ((const uint32_t *)rom(floor_slope_factors_ADDRESS))
+#define floor_slope_factors ((const s32_u32 *)rom(floor_slope_factors_ADDRESS))
 #define floor_slope_direction_tables_ADDRESS 0x10DF4Au
-#define floor_slope_direction_tables ((const uint16_t *)rom(floor_slope_direction_tables_ADDRESS))
+#define floor_slope_direction_tables ((const s32_u16 *)rom(floor_slope_direction_tables_ADDRESS))
 #define floor_attribute_slopes_ADDRESS 0x10E150u
-#define floor_attribute_slopes ((const int16_t *)rom(floor_attribute_slopes_ADDRESS))
+#define floor_attribute_slopes ((const s32_s16 *)rom(floor_attribute_slopes_ADDRESS))
 #define floor_attribute_wall_heights_ADDRESS 0x10E152u
-#define floor_attribute_wall_heights ((const uint16_t *)rom(floor_attribute_wall_heights_ADDRESS))
+#define floor_attribute_wall_heights ((const s32_u16 *)rom(floor_attribute_wall_heights_ADDRESS))
 #define stage_floor_block_bounds_ADDRESS 0x10E29Cu
-#define stage_floor_block_bounds ((const uint16_t *)rom(stage_floor_block_bounds_ADDRESS))
+#define stage_floor_block_bounds ((const s32_u16 *)rom(stage_floor_block_bounds_ADDRESS))
 #define sonic_bounce_records_ADDRESS 0x1139E8u
-#define sonic_bounce_records ((const uint16_t *)rom(sonic_bounce_records_ADDRESS))
+#define sonic_bounce_records ((const s32_u16 *)rom(sonic_bounce_records_ADDRESS))
 #define ray_bounce_records_ADDRESS 0x113A28u
 #define ray_bounce_records ROM16(ray_bounce_records_ADDRESS)
 #define mighty_bounce_records_ADDRESS 0x113A68u
@@ -2228,59 +2228,59 @@
 #define mighty_stuck_struggle_animations_ADDRESS 0x113C82u
 #define mighty_stuck_struggle_animations ROM32(mighty_stuck_struggle_animations_ADDRESS)
 #define ledge_recover_headings_ADDRESS 0x113CD1u
-#define ledge_recover_headings ((const uint16_t *)rom(ledge_recover_headings_ADDRESS))
+#define ledge_recover_headings ((const s32_u16 *)rom(ledge_recover_headings_ADDRESS))
 #define screen_edge_scroll_carry_flags_ADDRESS 0x113CE7u
 #define screen_edge_scroll_carry_flags ((const int8_t *)rom(screen_edge_scroll_carry_flags_ADDRESS))
 #define player_palette_lists_ADDRESS 0x113D59u
-#define player_palette_lists ((const uint32_t *)rom(player_palette_lists_ADDRESS))
+#define player_palette_lists ((const s32_u32 *)rom(player_palette_lists_ADDRESS))
 #define floor_block_side_codes_ADDRESS 0x113E95u
 #define floor_block_side_codes ((const uint8_t *)rom(floor_block_side_codes_ADDRESS))
 #define heading_speed_factors_ADDRESS 0x113EC0u
-#define heading_speed_factors ((const uint16_t *)rom(heading_speed_factors_ADDRESS))
+#define heading_speed_factors ((const s32_u16 *)rom(heading_speed_factors_ADDRESS))
 #define max_health_by_setting_ADDRESS 0x113EF2u
-#define max_health_by_setting ((const uint16_t *)rom(max_health_by_setting_ADDRESS))
+#define max_health_by_setting ((const s32_u16 *)rom(max_health_by_setting_ADDRESS))
 #define hud_stage_rings_positions_ADDRESS 0x113F44u
-#define hud_stage_rings_positions ((const uint16_t *)rom(hud_stage_rings_positions_ADDRESS))
+#define hud_stage_rings_positions ((const s32_u16 *)rom(hud_stage_rings_positions_ADDRESS))
 #define floor_1_facing_bases_ADDRESS 0x113F4Au
 #define floor_1_facing_bases ((const uint8_t *)rom(floor_1_facing_bases_ADDRESS))
 #define fall_sprite_priorities_ADDRESS 0x113F7Fu
 #define fall_sprite_priorities ROM8S(fall_sprite_priorities_ADDRESS)
 #define hop_speeds_by_speed_ADDRESS 0x113F9Fu
-#define hop_speeds_by_speed ((const int16_t *)rom(hop_speeds_by_speed_ADDRESS))
+#define hop_speeds_by_speed ((const s32_s16 *)rom(hop_speeds_by_speed_ADDRESS))
 #define hud_prompt_positions_3p_ADDRESS 0x113FB7u
-#define hud_prompt_positions_3p ((const uint16_t *)rom(hud_prompt_positions_3p_ADDRESS))
+#define hud_prompt_positions_3p ((const s32_u16 *)rom(hud_prompt_positions_3p_ADDRESS))
 #define hud_prompt_positions_2p_ADDRESS 0x113FBDu
-#define hud_prompt_positions_2p ((const uint16_t *)rom(hud_prompt_positions_2p_ADDRESS))
+#define hud_prompt_positions_2p ((const s32_u16 *)rom(hud_prompt_positions_2p_ADDRESS))
 #define hud_text_positions_3p_ADDRESS 0x113FEBu
-#define hud_text_positions_3p ((const uint16_t *)rom(hud_text_positions_3p_ADDRESS))
+#define hud_text_positions_3p ((const s32_u16 *)rom(hud_text_positions_3p_ADDRESS))
 #define hud_text_positions_2p_ADDRESS 0x113FF1u
-#define hud_text_positions_2p ((const uint16_t *)rom(hud_text_positions_2p_ADDRESS))
+#define hud_text_positions_2p ((const s32_u16 *)rom(hud_text_positions_2p_ADDRESS))
 #define opening_scene_player_positions_ADDRESS 0x11402Eu
 #define opening_scene_player_positions ROM16(opening_scene_player_positions_ADDRESS)
 #define player_state_stops_move_ADDRESS 0x114074u
 #define player_state_stops_move ((const uint8_t *)rom(player_state_stops_move_ADDRESS))
 #define stage_player_entries_ADDRESS 0x1140AEu
-#define stage_player_entries ((const uint16_t *)rom(stage_player_entries_ADDRESS))
+#define stage_player_entries ((const s32_u16 *)rom(stage_player_entries_ADDRESS))
 #define hud_continue_positions_3p_ADDRESS 0x114122u
-#define hud_continue_positions_3p ((const uint16_t *)rom(hud_continue_positions_3p_ADDRESS))
+#define hud_continue_positions_3p ((const s32_u16 *)rom(hud_continue_positions_3p_ADDRESS))
 #define hud_continue_positions_2p_ADDRESS 0x114128u
-#define hud_continue_positions_2p ((const uint16_t *)rom(hud_continue_positions_2p_ADDRESS))
+#define hud_continue_positions_2p ((const s32_u16 *)rom(hud_continue_positions_2p_ADDRESS))
 #define hud_game_over_positions_3p_ADDRESS 0x114158u
-#define hud_game_over_positions_3p ((const uint16_t *)rom(hud_game_over_positions_3p_ADDRESS))
+#define hud_game_over_positions_3p ((const s32_u16 *)rom(hud_game_over_positions_3p_ADDRESS))
 #define hud_game_over_positions_2p_ADDRESS 0x11415Eu
-#define hud_game_over_positions_2p ((const uint16_t *)rom(hud_game_over_positions_2p_ADDRESS))
+#define hud_game_over_positions_2p ((const s32_u16 *)rom(hud_game_over_positions_2p_ADDRESS))
 #define hud_ring_count_positions_3p_ADDRESS 0x114190u
-#define hud_ring_count_positions_3p ((const uint16_t *)rom(hud_ring_count_positions_3p_ADDRESS))
+#define hud_ring_count_positions_3p ((const s32_u16 *)rom(hud_ring_count_positions_3p_ADDRESS))
 #define hud_ring_count_positions_2p_ADDRESS 0x114196u
-#define hud_ring_count_positions_2p ((const uint16_t *)rom(hud_ring_count_positions_2p_ADDRESS))
+#define hud_ring_count_positions_2p ((const s32_u16 *)rom(hud_ring_count_positions_2p_ADDRESS))
 #define stage_goals_ADDRESS 0x11419Au
-#define stage_goals ((const uint16_t *)rom(stage_goals_ADDRESS))
+#define stage_goals ((const s32_u16 *)rom(stage_goals_ADDRESS))
 #define stage_goal_exit_paths_ADDRESS 0x1141A0u
 #define stage_goal_exit_paths ((const uint8_t *)rom(stage_goal_exit_paths_ADDRESS))
 #define tumble_effect_y_offsets_ADDRESS 0x1142AEu
-#define tumble_effect_y_offsets ((const uint16_t *)rom(tumble_effect_y_offsets_ADDRESS))
+#define tumble_effect_y_offsets ((const s32_u16 *)rom(tumble_effect_y_offsets_ADDRESS))
 #define tumble_effect_depth_offsets_ADDRESS 0x1142C4u
-#define tumble_effect_depth_offsets ((const int16_t *)rom(tumble_effect_depth_offsets_ADDRESS))
+#define tumble_effect_depth_offsets ((const s32_s16 *)rom(tumble_effect_depth_offsets_ADDRESS))
 #define sonic_trap_struggle_animations_ADDRESS 0x114AA0u
 #define sonic_trap_struggle_animations ROM32(sonic_trap_struggle_animations_ADDRESS)
 #define ray_trap_struggle_animations_ADDRESS 0x114AB0u
@@ -2288,9 +2288,9 @@
 #define mighty_trap_struggle_animations_ADDRESS 0x114AC0u
 #define mighty_trap_struggle_animations ROM32(mighty_trap_struggle_animations_ADDRESS)
 #define stage_restart_points_ADDRESS 0x114B84u
-#define stage_restart_points ((const uint16_t *)rom(stage_restart_points_ADDRESS))
+#define stage_restart_points ((const s32_u16 *)rom(stage_restart_points_ADDRESS))
 #define player_path_offsets_ADDRESS 0x115528u
-#define player_path_offsets ((const uint16_t *)rom(player_path_offsets_ADDRESS))
+#define player_path_offsets ((const s32_u16 *)rom(player_path_offsets_ADDRESS))
 #define sound_commands_ADDRESS 0x115A32u
 #define sound_commands ROM16(sound_commands_ADDRESS)
 #define bookkeeping_defaults_ADDRESS 0x115B60u
@@ -2316,19 +2316,19 @@
 #define crt_test_border_lines_ADDRESS 0x115D53u
 #define crt_test_border_lines ROM16(crt_test_border_lines_ADDRESS)
 #define cabinet_type_texts_ADDRESS 0x115F2Eu
-#define cabinet_type_texts ((const uint32_t *)rom(cabinet_type_texts_ADDRESS))
+#define cabinet_type_texts ((const s32_u32 *)rom(cabinet_type_texts_ADDRESS))
 #define vitality_setting_numbers_ADDRESS 0x115FC0u
-#define vitality_setting_numbers ((const uint16_t *)rom(vitality_setting_numbers_ADDRESS))
+#define vitality_setting_numbers ((const s32_u16 *)rom(vitality_setting_numbers_ADDRESS))
 #define credits_to_start_texts_ADDRESS 0x1161DDu
-#define credits_to_start_texts ((const uint32_t *)rom(credits_to_start_texts_ADDRESS))
+#define credits_to_start_texts ((const s32_u32 *)rom(credits_to_start_texts_ADDRESS))
 #define coins_per_credit_texts_ADDRESS 0x116422u
-#define coins_per_credit_texts ((const uint32_t *)rom(coins_per_credit_texts_ADDRESS))
+#define coins_per_credit_texts ((const s32_u32 *)rom(coins_per_credit_texts_ADDRESS))
 #define bonus_adder_texts_ADDRESS 0x1164BFu
-#define bonus_adder_texts ((const uint32_t *)rom(bonus_adder_texts_ADDRESS))
+#define bonus_adder_texts ((const s32_u32 *)rom(bonus_adder_texts_ADDRESS))
 #define coin_setting_texts_ADDRESS 0x116711u
-#define coin_setting_texts ((const uint32_t *)rom(coin_setting_texts_ADDRESS))
+#define coin_setting_texts ((const s32_u32 *)rom(coin_setting_texts_ADDRESS))
 #define coin_setting_texts_individual_ADDRESS 0x116779u
-#define coin_setting_texts_individual ((const uint32_t *)rom(coin_setting_texts_individual_ADDRESS))
+#define coin_setting_texts_individual ((const s32_u32 *)rom(coin_setting_texts_individual_ADDRESS))
 #define individual_coin_setting_numbers_ADDRESS 0x1167B5u
 #define individual_coin_setting_numbers ((const uint8_t *)rom(individual_coin_setting_numbers_ADDRESS))
 #define chute_1_credit_cell_positions_ADDRESS 0x116F2Du
@@ -2368,7 +2368,7 @@
 #define memory_test_bad_offsets_ADDRESS 0x117780u
 #define memory_test_bad_offsets ROM16(memory_test_bad_offsets_ADDRESS)
 #define small_large_texts_ADDRESS 0x11786Du
-#define small_large_texts ((const uint32_t *)rom(small_large_texts_ADDRESS))
+#define small_large_texts ((const s32_u32 *)rom(small_large_texts_ADDRESS))
 
 /* the board's registers (read and written through the bus) */
 #define memory_test_video_word 0x30CA50u
@@ -8842,10 +8842,10 @@ _Static_assert(sizeof(struct group_slot_trigger_record) == 0x6, "struct group_sl
 #define TYPE_SPAWN_RECORD(address) ((const struct type_spawn_record *)rom(address))
 #define HANDLER_SPAWN_RECORD(address) ((const struct handler_spawn_record *)rom(address))
 #define OBJECT_START_LIST(address) ((const struct object_start_list *)rom(address))
-#define OBJECT_START_HANDLERS(address) ((const uint32_t *)rom(address))
+#define OBJECT_START_HANDLERS(address) ((const s32_u32 *)rom(address))
 #define MACHINE_FIREBALL_SPAWNS(address) ((const struct machine_fireball_spawns *)rom(address))
 #define MACHINE_FIREBALL_SPAWN(address) ((const struct machine_fireball_spawn *)rom(address))
-#define ROM_CHIP_CHECKSUMS(address) ((const uint16_t *)rom(address))
+#define ROM_CHIP_CHECKSUMS(address) ((const s32_u16 *)rom(address))
 #define RING_ROW(address) ((const struct ring_row *)rom(address))
 #define GROUP_SPAWN_RECORD(address) ((const struct group_spawn_record *)rom(address))
 #define SPRITE_CONTROL_SETTINGS(address) ((const uint8_t *)rom(address))
@@ -8865,17 +8865,17 @@ _Static_assert(sizeof(struct group_slot_trigger_record) == 0x6, "struct group_sl
 #define STAGE_NAME_BANNER(address) ((const struct stage_name_banner *)rom(address))
 #define SECTION_SCROLL_SPEEDS(address) ((const uint8_t *)rom(address))
 #define SECTION_FOLLOW_SPEEDS(address) ((const uint8_t *)rom(address))
-#define SECTION_CAMERA_LIMITS(address) ((const int16_t *)rom(address))
-#define SECTION_DIRECTIONS(address) ((const int16_t *)rom(address))
-#define SECTION_END_POSITIONS(address) ((const uint16_t *)rom(address))
+#define SECTION_CAMERA_LIMITS(address) ((const s32_s16 *)rom(address))
+#define SECTION_DIRECTIONS(address) ((const s32_s16 *)rom(address))
+#define SECTION_END_POSITIONS(address) ((const s32_u16 *)rom(address))
 #define SCROLL_MODE_STEP(address) ((const struct scroll_mode_step *)rom(address))
-#define FAST_SCROLL_STARTS(address) ((const uint16_t *)rom(address))
-#define SCROLL_QUADRANT_SINES(address) ((const int16_t *)rom(address))
-#define STAGE_START_TILE_SETS(address) ((const uint32_t *)rom(address))
+#define FAST_SCROLL_STARTS(address) ((const s32_u16 *)rom(address))
+#define SCROLL_QUADRANT_SINES(address) ((const s32_s16 *)rom(address))
+#define STAGE_START_TILE_SETS(address) ((const s32_u32 *)rom(address))
 #define BLOCK_TILE_SETS(address) ((const uint8_t *)rom(address))
-#define TILE_SET_VRAM_SCRIPTS(address) ((const uint32_t *)rom(address))
-#define STAGE_SECTION_LIST_OFFSETS(address) ((const uint16_t *)rom(address))
-#define SECTION_VALUES(address) ((const uint16_t *)rom(address))
+#define TILE_SET_VRAM_SCRIPTS(address) ((const s32_u32 *)rom(address))
+#define STAGE_SECTION_LIST_OFFSETS(address) ((const s32_u16 *)rom(address))
+#define SECTION_VALUES(address) ((const s32_u16 *)rom(address))
 #define NBG_LAYER_PRIORITIES(address) ((const uint8_t *)rom(address))
 #define NBG3_BLOCK_PAGES(address) ((const uint8_t *)rom(address))
 #define NBG3_QUADRANTS(address) ((const uint8_t *)rom(address))
@@ -8929,14 +8929,14 @@ _Static_assert(sizeof(struct group_slot_trigger_record) == 0x6, "struct group_sl
 #define FENCE_OFFSET(address) ((const struct fence_offset *)rom(address))
 #define FENCE_POST_BOX(address) ((const struct fence_post_box *)rom(address))
 #define FENCE_POST_BOX_OFFSET(address) ((const struct fence_post_box_offset *)rom(address))
-#define RANKING_PORTRAIT_FRAME_LIST(address) ((const uint16_t *)rom(address))
+#define RANKING_PORTRAIT_FRAME_LIST(address) ((const s32_u16 *)rom(address))
 #define CHARACTER_BIT_NUMBERS(address) ((const uint8_t *)rom(address))
 #define SPRITE_PALETTE_CYCLE(address) ((const struct sprite_palette_cycle *)rom(address))
-#define SPRITE_CYCLE_PALETTES(address) ((const uint16_t *)rom(address))
+#define SPRITE_CYCLE_PALETTES(address) ((const s32_u16 *)rom(address))
 #define DEMO_TRACKBALL_DELTAS(address) ((const int8_t *)rom(address))
 #define HUD_STEP_LIST(address) ((const struct hud_step_list *)rom(address))
 #define EGGMAN_SPEECH_STEP(address) ((const struct eggman_speech_step *)rom(address))
-#define EGGMAN_SPEECH_ARGUMENTS(address) ((const uint16_t *)rom(address))
+#define EGGMAN_SPEECH_ARGUMENTS(address) ((const s32_u16 *)rom(address))
 #define HOW_TO_PLAY_BUTTON_PRESS(address) ((const struct how_to_play_button_press *)rom(address))
 #define MAP_EGGMAN_GESTURES(address) ((const int8_t *)rom(address))
 #define COIN_SETTING_VALUE(address) ((const struct coin_setting_value *)rom(address))
@@ -8954,15 +8954,15 @@ _Static_assert(sizeof(struct group_slot_trigger_record) == 0x6, "struct group_sl
 #define WALL_KIND_PARTS(address) ((const struct wall_kind_parts *)rom(address))
 #define TITLE_SONIC_LOOP_CODES(address) ((const uint8_t *)rom(address))
 #define TIMED_SPAWN(address) ((const struct timed_spawn *)rom(address))
-#define TITLE_SMOKE_PUFF_SPRITES(address) ((const uint16_t *)rom(address))
+#define TITLE_SMOKE_PUFF_SPRITES(address) ((const s32_u16 *)rom(address))
 #define INPUT_TEST_BIT_NUMBERS(address) ((const uint8_t *)rom(address))
 #define CRT_TEST_COLOR_BAR_ROW(address) ((const struct crt_test_color_bar_row *)rom(address))
 #define SOUND_COMMAND_BYTES(address) ((const struct sound_command_bytes *)rom(address))
 #define RAM_TEST_PATTERN_BYTES(address) ((const uint8_t *)rom(address))
-#define RAM_TEST_PATTERN_WORDS(address) ((const uint16_t *)rom(address))
+#define RAM_TEST_PATTERN_WORDS(address) ((const s32_u16 *)rom(address))
 #define CHOOSER_VOICE_ROW(address) ((const struct chooser_voice_row *)rom(address))
 #define MAP_ICON_POSITION(address) ((const struct map_icon_position *)rom(address))
-#define MEMORY_TEST_RESULT_OFFSETS(address) ((const uint16_t *)rom(address))
+#define MEMORY_TEST_RESULT_OFFSETS(address) ((const s32_u16 *)rom(address))
 #define CRT_TEST_LINE(address) ((const struct crt_test_line *)rom(address))
 #define SCREEN_SIGN_KIND(address) ((const struct screen_sign_kind *)rom(address))
 #define RAM_TARGET_DAMAGE_STEP(address) ((const struct ram_target_damage_step *)rom(address))
@@ -8977,13 +8977,13 @@ _Static_assert(sizeof(struct group_slot_trigger_record) == 0x6, "struct group_sl
 #define SPRITE_PART_LIST(address) ((struct sprite_part_list *)ram(address))
 #define SPRITE_PART(address) ((struct sprite_part *)ram(address))
 #define FRAME_ANIMATION(address) ((const struct frame_animation *)rom(address))
-#define SPRITE_FRAME_NUMBERS(address) ((const uint16_t *)rom(address))
-#define PART_LIST_OFFSETS(address) ((const uint16_t *)rom(address))
+#define SPRITE_FRAME_NUMBERS(address) ((const s32_u16 *)rom(address))
+#define PART_LIST_OFFSETS(address) ((const s32_u16 *)rom(address))
 #define ANIMATION_STEP(address) ((const struct animation_step *)rom(address))
 #define SIGN_KIND(address) ((const struct sign_kind *)rom(address))
 #define BACK_ZONE_RECORD(address) ((const struct back_zone_record *)rom(address))
 #define METAL_WALL_PART_OFFSET(address) ((const struct metal_wall_part_offset *)rom(address))
-#define METAL_WALL_PART_SPRITES(address) ((const uint16_t *)rom(address))
+#define METAL_WALL_PART_SPRITES(address) ((const s32_u16 *)rom(address))
 #define WALL_SPAWN(address) ((const struct wall_spawn *)rom(address))
 #define OBJECT_PAIR_TEMPLATE(address) ((const struct object_pair_template *)rom(address))
 #define FIREBALL_SHOT(address) ((const struct fireball_shot *)rom(address))
@@ -9002,7 +9002,7 @@ _Static_assert(sizeof(struct group_slot_trigger_record) == 0x6, "struct group_sl
 #define EDGE_VOICE_SCROLL_RANGE(address) ((const struct edge_voice_scroll_range *)rom(address))
 #define SCREEN_EDGE_PUSH(address) ((const struct screen_edge_push *)rom(address))
 #define SLOPE_SPEED_PAIR(address) ((const struct slope_speed_pair *)rom(address))
-#define PLAYER_FACING_ANIMATION_OFFSETS(address) ((const uint16_t *)rom(address))
+#define PLAYER_FACING_ANIMATION_OFFSETS(address) ((const s32_u16 *)rom(address))
 #define FLOOR_TYPE_PLAYER_STATE(address) ((const struct floor_type_player_state *)rom(address))
 #define TEETER_RECORD(address) ((const struct teeter_record *)rom(address))
 #define TEETER_ANIMATION_OFFSETS(address) ((const struct teeter_animation_offsets *)rom(address))
@@ -9010,7 +9010,7 @@ _Static_assert(sizeof(struct group_slot_trigger_record) == 0x6, "struct group_sl
 #define EDGE_HANG_ANIMATIONS(address) ((const struct edge_hang_animations *)rom(address))
 #define PLAYER_BOUNCE_RECORD(address) ((const struct player_bounce_record *)rom(address))
 #define KNOCKED_OUT_ENTRY(address) ((const struct knocked_out_entry *)rom(address))
-#define STRUGGLE_ANIMATION_POINTERS(address) ((const uint32_t *)rom(address))
+#define STRUGGLE_ANIMATION_POINTERS(address) ((const s32_u32 *)rom(address))
 #define RESTART_POINT(address) ((const struct restart_point *)rom(address))
 #define STAGE_START_POINT(address) ((const struct stage_start_point *)rom(address))
 #define STAGE_GOAL(address) ((const struct stage_goal *)rom(address))
@@ -9019,11 +9019,11 @@ _Static_assert(sizeof(struct group_slot_trigger_record) == 0x6, "struct group_sl
 #define PLAYER_PATH_STEP(address) ((const struct player_path_step *)rom(address))
 #define HUD_PORTRAIT_SPRITE(address) ((const struct hud_portrait_sprite *)rom(address))
 #define HUD_PALETTE_CYCLE(address) ((const struct hud_palette_cycle *)rom(address))
-#define HUD_CYCLE_PALETTES(address) ((const uint16_t *)rom(address))
+#define HUD_CYCLE_PALETTES(address) ((const s32_u16 *)rom(address))
 #define FLOOR_SLOPE(address) ((const struct floor_slope *)rom(address))
 #define SAND_BLOCK_PART_LIST(address) ((const struct sand_block_part_list *)rom(address))
 #define FLAGGED_ANIMATION_START(address) ((const struct flagged_animation_start *)rom(address))
-#define ENDING_SPRITE_FRAMES(address) ((const uint16_t *)rom(address))
+#define ENDING_SPRITE_FRAMES(address) ((const s32_u16 *)rom(address))
 #define DEBRIS_PATH_STEP(address) ((const struct debris_path_step *)rom(address))
 #define DUST_CLOUD_FRAME(address) ((const struct dust_cloud_frame *)rom(address))
 #define CREDIT_PART(address) ((const struct credit_part *)rom(address))
@@ -9035,13 +9035,13 @@ _Static_assert(sizeof(struct group_slot_trigger_record) == 0x6, "struct group_sl
 #define RANKING_ROW_NUMBER(address) ((const struct ranking_row_number *)rom(address))
 #define RING_TALLY_PORTRAIT(address) ((const struct ring_tally_portrait *)rom(address))
 #define RING_TALLY_RESULT_FACES(address) ((const struct ring_tally_result_faces *)rom(address))
-#define TITLE_WAVE_SINES(address) ((const uint16_t *)rom(address))
+#define TITLE_WAVE_SINES(address) ((const s32_u16 *)rom(address))
 #define GEYSER_RISE_STEP(address) ((const struct geyser_rise_step *)rom(address))
 #define PALETTE_SET_CYCLE(address) ((struct palette_set_cycle *)ram(address))
 #define PALETTE_CYCLE(address) ((struct palette_cycle *)ram(address))
 #define COIN_COUNTER(address) ((struct coin_counter *)ram(address))
-#define START_PROMPT_TEXT_OFFSETS(address) ((const uint16_t *)rom(address))
-#define FRACTION_FONT_ROW_LONGS(address) ((const uint32_t *)rom(address))
+#define START_PROMPT_TEXT_OFFSETS(address) ((const s32_u16 *)rom(address))
+#define FRACTION_FONT_ROW_LONGS(address) ((const s32_u32 *)rom(address))
 #define TEXT_CELL_POSITION(address) ((const struct text_cell_position *)rom(address))
 #define POLYGON_SPAN(address) ((struct polygon_span *)ram(address))
 #define QUAD_VERTEX(address) ((struct quad_vertex *)ram(address))
@@ -9050,8 +9050,8 @@ _Static_assert(sizeof(struct group_slot_trigger_record) == 0x6, "struct group_sl
 #define BOOT_REGISTER_VALUES(address) ((const uint8_t *)rom(address))
 #define DEMO_HEADER(address) ((const struct demo_header *)rom(address))
 #define ROM_CHECK_BYTES(address) ((const uint8_t *)rom(address))
-#define INPUT_TEST_TEXTS(address) ((const uint32_t *)rom(address))
-#define INPUT_TEST_CURSOR_LIMITS(address) ((const int16_t *)rom(address))
+#define INPUT_TEST_TEXTS(address) ((const s32_u32 *)rom(address))
+#define INPUT_TEST_CURSOR_LIMITS(address) ((const s32_s16 *)rom(address))
 #define TEST_CURSOR_CHARACTERS(address) ((const uint8_t *)rom(address))
 #define VBLANK_COPY(address) ((struct vblank_copy *)ram(address))
 #define SPRITE_FRAME_RECORD(address) ((const struct sprite_frame_record *)rom(address))
@@ -9064,21 +9064,21 @@ _Static_assert(sizeof(struct group_slot_trigger_record) == 0x6, "struct group_sl
 #define TILEMAP_SKIP(address) ((const struct tilemap_skip *)rom(address))
 #define TILEMAP_LONG_SKIP(address) ((const struct tilemap_long_skip *)rom(address))
 #define FONT_ROWS_1BPP(address) ((const uint8_t *)rom(address))
-#define FONT_ROWS_2BPP(address) ((const uint16_t *)rom(address))
+#define FONT_ROWS_2BPP(address) ((const s32_u16 *)rom(address))
 #define VRAM_SCRIPT(address) ((const uint8_t *)rom(address))
 #define VRAM_SCRIPT_ADDRESS(address) ((const struct vram_script_address *)rom(address))
 #define VRAM_SCRIPT_CELL_RUN(address) ((const struct vram_script_cell_run *)rom(address))
 #define VRAM_SCRIPT_BYTE_CELLS(address) ((const struct vram_script_byte_cells *)rom(address))
 #define VRAM_SCRIPT_LOW_BYTES(address) ((const uint8_t *)rom(address))
 #define VRAM_SCRIPT_WORD_CELLS(address) ((const struct vram_script_word_cells *)rom(address))
-#define VRAM_SCRIPT_CELLS(address) ((const uint16_t *)rom(address))
+#define VRAM_SCRIPT_CELLS(address) ((const s32_u16 *)rom(address))
 #define VRAM_SCRIPT_PAGE_CLEAR(address) ((const struct vram_script_page_clear *)rom(address))
 #define VIDEO_REGISTER_DEFAULTS_TAIL(address) ((const struct video_register_defaults_tail *)rom(address))
 #define PALETTE_LOAD_LIST(address) ((const struct palette_load_list *)rom(address))
 #define PALETTE_LIST_ENTRY(address) ((const struct palette_list_entry *)rom(address))
 #define PALETTE_PENS_1_15(address) ((const struct palette_pens_1_15 *)rom(address))
 #define PALETTE_REPEAT_SOURCE(address) ((const struct palette_repeat_source *)rom(address))
-#define PALETTE_REPEAT_COUNTS(address) ((const uint16_t *)rom(address))
+#define PALETTE_REPEAT_COUNTS(address) ((const s32_u16 *)rom(address))
 #define CHASE_STEP_WITH_LIMIT(address) ((const struct chase_step_with_limit *)rom(address))
 #define BITING_HEAD_PATH_ENTRY(address) ((const struct biting_head_path_entry *)rom(address))
 #define BRIDGE_FIRE_SCRIPT_ENTRY(address) ((const struct bridge_fire_script_entry *)rom(address))

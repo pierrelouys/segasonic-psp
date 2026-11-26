@@ -29,25 +29,28 @@ def main():
         sound = bytearray([0x33]) * 0x400000
         (assets / "sound.bin").write_bytes(sound)
 
-        # 16,384 fixed-size 32x16 PSM_T4 swizzled tile textures.
-        tiles = bytearray(16384 * 256)
-        tile0 = bytearray(16 * 16)
-        tile0[0] = 0x22
-        tiles[:256] = swizzle(tile0, 16, 16)
+        # 16 swizzled 512x512 PSM_T4 atlas pages of 16x16 tiles (S32TIL2).
+        tile_page0 = bytearray(256 * 512)
+        tile_page0[0] = 0x22
+        tiles = struct.pack("<8sII", b"S32TIL2\0", 1, 16384) + swizzle(tile_page0, 256, 512)
+        tiles += bytes(131072 * 15)
         (assets / "tiles.bin").write_bytes(tiles)
 
-        # One 8x1 PSM_T4 sprite frame at the start of sprite page 2.
-        linear = bytearray(16 * 8)
+        # One 256x256 PSM_T4 sprite atlas page holding one 8x1 frame at the start of sprite page 2 (chip word 2048).
+        linear = bytearray(128 * 256)
         linear[:4] = b"\x44\x44\x44\x44"
-        texture = swizzle(linear, 16, 8)
-        header = struct.pack("<8sII", b"S32PSP1\0", 1, 1)
-        entry = struct.pack("<IIHHBBHHHII", 2048, 1, 8, 1, 4, 0, 32, 8, 0, 44, len(texture))
-        (assets / "sprites.bin").write_bytes(header + entry + texture)
+        texture = swizzle(linear, 128, 256)
+        offset = 64
+        header = struct.pack("<8sIIIHH", b"S32PSP2\0", 2, 1, 1, 256, 256)
+        page = struct.pack("<IIB3x", offset, len(texture), 4)
+        frame = struct.pack("<IIHHBBHHH", 2048, 1, 8, 1, 4, 0, 0, 0, 0)
+        table = header + page + frame
+        (assets / "sprites.bin").write_bytes(table + bytes(offset - len(table)) + texture)
 
         executable = Path(temporary) / "test_psp_asset_directory"
         subprocess.run([
             compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-            "-D__PSP__", "-DS32_NO_SPRITE_ARRAY", f"-I{ROOT / 'runtime/include'}",
+            "-D__PSP__", "-DS32_NO_SPRITE_ARRAY", "-DS32_NO_TILE_ARRAY", f"-I{ROOT / 'runtime/include'}",
             str(ROOT / "tools/test_psp_asset_directory.c"),
             str(ROOT / "runtime/src/game_data.c"),
             str(ROOT / "runtime/src/sprite_pager.c"), "-o", str(executable),

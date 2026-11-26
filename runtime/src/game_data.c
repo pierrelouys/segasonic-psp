@@ -22,7 +22,11 @@
 #define REGIONS        4u
 
 uint8_t game_program[GAME_PROGRAM_SIZE];
+#ifndef S32_NO_TILE_ARRAY      /* (the PSP: the tiles are the GE atlas only, s32/sprite_pager.h) */
 uint8_t game_tiles[GAME_TILES_SIZE];
+#else
+#define game_tiles ((uint8_t *)0)
+#endif
 #ifndef S32_NO_SPRITE_ARRAY    /* (the PSP's build: the sprites come through the pager, s32/sprite_pager.h) */
 uint8_t game_sprites[GAME_SPRITES_SIZE];
 #else

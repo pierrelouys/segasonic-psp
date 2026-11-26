@@ -30,7 +30,9 @@ extern "C" {
                                             PCM samples */
 
 extern uint8_t game_program[GAME_PROGRAM_SIZE];
+#ifndef S32_NO_TILE_ARRAY
 extern uint8_t game_tiles[GAME_TILES_SIZE];
+#endif
 #ifndef S32_NO_SPRITE_ARRAY
 extern uint8_t game_sprites[GAME_SPRITES_SIZE];
 #endif

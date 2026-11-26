@@ -1,35 +1,57 @@
 /**
  * PSP bundled-asset reader and bounded sprite-page cache.
- * program.bin and sound.bin are byte-exact System 32 data. tiles.bin contains
- * swizzled PSM_T4 tile textures; sprites.bin contains an indexed collection of
- * swizzled PSM_T4/PSM_T8 frame textures. Graphics are restored to the board's
- * native byte layout only when the emulation core needs them.
+ * program.bin and sound.bin are byte-exact System 32 data. tiles.bin (S32TIL2) is 16 swizzled 512x512 PSM_T4 atlas
+ * pages of 16x16 tiles; sprites.bin (S32PSP2) is swizzled 256x256 (or 512x256) PSM_T4/PSM_T8 atlas pages with a
+ * table saying where each sprite-chip frame sits in them (tools/pack_psp_native.py has the layout). The board's
+ * native byte layout is restored from the atlases only where the emulation core still reads it: all tiles at
+ * start, and sprite words 4 KiB at a time.
  */
 #include "s32/sprite_pager.h"
 #include "s32/video.h"
 #include "game/data.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define PSP_TILE_COUNT 16384u
 #define PSP_TILE_BYTES 128u
-#define PSP_TILE_TEXTURE_BYTES 256u
-#define PSP_SPRITE_MAGIC "S32PSP1\0"
-#define PSP_SPRITE_VERSION 1u
-#define PSP_SPRITE_HEADER_SIZE 16u
-#define PSP_SPRITE_ENTRY_SIZE 28u
-#define PSP_SPRITE_MAX_ENTRIES 8192u
+#define PSP_TILE_MAGIC "S32TIL2\0"
+#define PSP_TILE_VERSION 1u
+#define PSP_TILE_HEADER_SIZE 16u
+#define PSP_TILE_PAGE_BYTES 131072u         /* 512x512 PSM_T4 */
+#define PSP_TILE_PAGE_ROW_BYTES 256u
+#define PSP_TILE_PAGE_HEIGHT 512u
+#define PSP_TILES_PER_PAGE 1024u
+#define PSP_SPRITE_MAGIC "S32PSP2\0"
+#define PSP_SPRITE_VERSION 2u
+#define PSP_SPRITE_HEADER_SIZE 24u
+#define PSP_SPRITE_PAGE_ENTRY_SIZE 12u
+#define PSP_SPRITE_FRAME_ENTRY_SIZE 20u
+#define PSP_SPRITE_MAX_FRAMES 65536u
+#define PSP_SPRITE_MAX_PAGES 4096u
+#define PSP_ATLAS_CACHE 3u                  /* atlas pages kept unswizzled: neighbouring chip words share them */
 
 typedef struct
 {
 	uint32_t word, words;
 	uint16_t width, height;
 	uint8_t bits;
-	uint16_t storage_width, storage_height;
-	uint32_t data_offset, data_size;
-} sprite_asset;
+	uint16_t page, x, y;
+} sprite_frame;
+
+typedef struct
+{
+	uint32_t offset, size;
+	uint8_t bits;
+} atlas_page_info;
+
+typedef struct
+{
+	int32_t page;
+	uint8_t *linear;
+} atlas_entry;
 
 const uint8_t *s32_sprite_pages[S32_PAGER_SPRITE_BLOCKS];
 static FILE *sprites_file;
@@ -37,14 +59,19 @@ static uint8_t *cache;
 static int32_t *slot_block;
 static unsigned slot_count, hand;
 static uint8_t blank_page[S32_PAGER_BLOCK];
-static sprite_asset *sprite_assets;
-static size_t sprite_asset_count;
-static uint8_t *sprite_scratch;
-static uint8_t *sprite_linear_scratch;
-static size_t sprite_scratch_size;
-static size_t sprite_linear_scratch_size;
+static sprite_frame *sprite_frames;
+static size_t sprite_frame_count;
+static atlas_page_info *atlas_pages;
+static uint32_t atlas_page_count;
+static uint16_t atlas_width, atlas_height;
+static atlas_entry atlas_cache[PSP_ATLAS_CACHE];
+static uint8_t *atlas_swizzled;
+static unsigned atlas_hand;
 static uint64_t loads, evictions;
 static const uint8_t tile_order[8] = { 0, 2, 1, 3, 4, 6, 5, 7 };
+static uint8_t *tile_atlas;                 /* the tile pages as the GE reads them (kept for the GE tile layers) */
+static uint8_t *tile_atlas_allocation;
+static uint8_t tile_blank_bits[PSP_TILE_COUNT / 8u];    /* tiles whose 256 pens are all 0 */
 
 static FILE *open_asset(const char *directory, const char *name)
 {
@@ -70,6 +97,16 @@ static bool read_region(const char *directory, const char *name, uint8_t *destin
 	return ok;
 }
 
+static uint32_t read_u32_le(const uint8_t *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint16_t read_u16_le(const uint8_t *p)
+{
+	return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
 static void unswizzle_psp(const uint8_t *source, uint8_t *destination,
 	unsigned row_bytes, unsigned height)
 {
@@ -83,173 +120,226 @@ static void unswizzle_psp(const uint8_t *source, uint8_t *destination,
 			}
 }
 
+/* The board's 8 bytes of row 'y' of a tile (video.c reads tiles in that layout: pens 2n and 2n + 1 in one byte,
+   the even one high, the bytes in the order 0,2,1,3,4,6,5,7), taken from the swizzled atlas page */
+void s32_tile_row(uint32_t tile, unsigned y, uint8_t out[8])
+{
+	const uint32_t slot = tile & (PSP_TILES_PER_PAGE - 1u);
+	const unsigned column = slot & 31u;
+	const unsigned texel_row = (slot >> 5) * 16u + y;
+	const uint8_t *source = tile_atlas + (size_t)(tile / PSP_TILES_PER_PAGE) * PSP_TILE_PAGE_BYTES
+		+ (size_t)((texel_row >> 3) * (PSP_TILE_PAGE_ROW_BYTES / 16u) + (column >> 1)) * 128u
+		+ (size_t)(texel_row & 7u) * 16u + (size_t)(column & 1u) * 8u;
+
+	for (unsigned pair = 0; pair < 8; pair++)
+		out[tile_order[pair]] = (uint8_t)((source[pair] << 4) | (source[pair] >> 4));
+}
+
+bool s32_tile_blank(uint32_t tile)
+{
+	return (tile_blank_bits[(tile >> 3) & (PSP_TILE_COUNT / 8u - 1u)] >> (tile & 7u)) & 1u;
+}
+
 static bool load_tiles(const char *directory)
 {
 	FILE *input = open_asset(directory, "tiles.bin");
-	uint8_t swizzled[PSP_TILE_TEXTURE_BYTES];
-	uint8_t linear[PSP_TILE_TEXTURE_BYTES];
-	if (!input) return false;
-	for (unsigned tile = 0; tile < PSP_TILE_COUNT; tile++)
+	uint8_t header[PSP_TILE_HEADER_SIZE];
+	bool ok;
+
+	if (!tile_atlas)
 	{
-		if (fread(swizzled, 1, sizeof(swizzled), input) != sizeof(swizzled))
-		{
-			fclose(input);
-			return false;
-		}
-		unswizzle_psp(swizzled, linear, 16, 16);
-		for (unsigned y = 0; y < 16; y++)
-			for (unsigned pair = 0; pair < 8; pair++)
-			{
-				uint8_t packed = linear[y * 16 + pair];
-				game_tiles[(size_t)tile * PSP_TILE_BYTES + y * 8 + tile_order[pair]] =
-					(uint8_t)(((packed & 15u) << 4) | (packed >> 4));
-			}
+		tile_atlas_allocation = (uint8_t *)malloc((size_t)PSP_TILE_PAGE_BYTES * (PSP_TILE_COUNT / PSP_TILES_PER_PAGE) + 63u);
+		if (tile_atlas_allocation)
+			tile_atlas = (uint8_t *)(((uintptr_t)tile_atlas_allocation + 63u) & ~(uintptr_t)63u);
 	}
-	if (fgetc(input) != EOF)
-	{
+	ok = input && tile_atlas
+		&& fread(header, 1, sizeof(header), input) == sizeof(header)
+		&& memcmp(header, PSP_TILE_MAGIC, 8) == 0 && read_u32_le(header + 8) == PSP_TILE_VERSION
+		&& read_u32_le(header + 12) == PSP_TILE_COUNT;
+	for (unsigned page = 0; ok && page < PSP_TILE_COUNT / PSP_TILES_PER_PAGE; page++)
+		ok = fread(tile_atlas + (size_t)page * PSP_TILE_PAGE_BYTES, 1, PSP_TILE_PAGE_BYTES, input) == PSP_TILE_PAGE_BYTES;
+	ok = ok && fgetc(input) == EOF;
+	if (input)
 		fclose(input);
-		return false;
+	if (ok)
+	{
+		memset(tile_blank_bits, 0, sizeof(tile_blank_bits));
+		for (uint32_t tile = 0; tile < PSP_TILE_COUNT; tile++)
+		{
+			uint8_t row[8];
+			unsigned any = 0;
+
+			for (unsigned y = 0; y < 16 && !any; y++)
+			{
+				s32_tile_row(tile, y, row);
+				for (unsigned i = 0; i < 8; i++)
+					any |= row[i];
+			}
+			if (!any)
+				tile_blank_bits[tile >> 3] |= (uint8_t)(1u << (tile & 7u));
+		}
 	}
-	fclose(input);
-	return true;
+	return ok;
 }
 
-static uint32_t read_u32_le(const uint8_t *p)
+static void release_sprite_bundle(void)
 {
-	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static uint16_t read_u16_le(const uint8_t *p)
-{
-	return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+	free(sprite_frames); sprite_frames = NULL; sprite_frame_count = 0;
+	free(atlas_pages); atlas_pages = NULL; atlas_page_count = 0;
+	free(atlas_swizzled); atlas_swizzled = NULL;
+	for (unsigned i = 0; i < PSP_ATLAS_CACHE; i++)
+	{
+		free(atlas_cache[i].linear);
+		atlas_cache[i].linear = NULL;
+		atlas_cache[i].page = -1;
+	}
+	atlas_hand = 0;
 }
 
 static bool open_sprite_bundle(const char *directory, FILE **file_out)
 {
 	uint8_t header[PSP_SPRITE_HEADER_SIZE];
 	long file_length;
-	uint32_t count;
+	uint32_t frames, pages;
+	uint64_t tables;
+	uint8_t *table = NULL;
 	uint32_t previous_end = 0;
-	uint64_t previous_payload_end;
 	FILE *input = open_asset(directory, "sprites.bin");
 	if (!input) return false;
+	release_sprite_bundle();
 	if (fseek(input, 0, SEEK_END) != 0 || (file_length = ftell(input)) < (long)sizeof(header)
 		|| fseek(input, 0, SEEK_SET) != 0 || fread(header, 1, sizeof(header), input) != sizeof(header)
 		|| memcmp(header, PSP_SPRITE_MAGIC, 8) != 0 || read_u32_le(header + 8) != PSP_SPRITE_VERSION)
+		goto fail;
+	frames = read_u32_le(header + 12);
+	pages = read_u32_le(header + 16);
+	atlas_width = read_u16_le(header + 20);
+	atlas_height = read_u16_le(header + 22);
+	tables = (uint64_t)pages * PSP_SPRITE_PAGE_ENTRY_SIZE + (uint64_t)frames * PSP_SPRITE_FRAME_ENTRY_SIZE;
+	if (!frames || frames > PSP_SPRITE_MAX_FRAMES || !pages || pages > PSP_SPRITE_MAX_PAGES
+		|| !atlas_width || atlas_width > 512 || atlas_width % 32u || !atlas_height || atlas_height > 512
+		|| atlas_height % 8u || PSP_SPRITE_HEADER_SIZE + tables > (uint64_t)file_length)
+		goto fail;
+	table = (uint8_t *)malloc((size_t)tables);
+	atlas_pages = (atlas_page_info *)calloc(pages, sizeof(*atlas_pages));
+	sprite_frames = (sprite_frame *)calloc(frames, sizeof(*sprite_frames));
+	if (!table || !atlas_pages || !sprite_frames || fread(table, 1, (size_t)tables, input) != (size_t)tables)
+		goto fail;
+	for (uint32_t i = 0; i < pages; i++)
 	{
-		fclose(input);
-		return false;
+		const uint8_t *entry = table + (size_t)i * PSP_SPRITE_PAGE_ENTRY_SIZE;
+		atlas_page_info *page = &atlas_pages[i];
+		page->offset = read_u32_le(entry + 0);
+		page->size = read_u32_le(entry + 4);
+		page->bits = entry[8];
+		if ((page->bits != 4 && page->bits != 8) || page->size != (uint32_t)atlas_width * atlas_height * page->bits / 8u
+			|| page->offset < PSP_SPRITE_HEADER_SIZE + tables
+			|| (uint64_t)page->offset + page->size > (uint64_t)file_length)
+			goto fail;
 	}
-	count = read_u32_le(header + 12);
-	if (!count || count > PSP_SPRITE_MAX_ENTRIES
-		|| (uint64_t)PSP_SPRITE_HEADER_SIZE + (uint64_t)count * PSP_SPRITE_ENTRY_SIZE > (uint64_t)file_length)
+	for (uint32_t i = 0; i < frames; i++)
 	{
-		fclose(input);
-		return false;
+		const uint8_t *entry = table + (size_t)pages * PSP_SPRITE_PAGE_ENTRY_SIZE + (size_t)i * PSP_SPRITE_FRAME_ENTRY_SIZE;
+		sprite_frame *frame = &sprite_frames[i];
+		unsigned pixels_per_word;
+		frame->word = read_u32_le(entry + 0);
+		frame->words = read_u32_le(entry + 4);
+		frame->width = read_u16_le(entry + 8);
+		frame->height = read_u16_le(entry + 10);
+		frame->bits = entry[12];
+		frame->page = read_u16_le(entry + 14);
+		frame->x = read_u16_le(entry + 16);
+		frame->y = read_u16_le(entry + 18);
+		if (frame->bits != 4 && frame->bits != 8)
+			goto fail;
+		pixels_per_word = frame->bits == 4 ? 8u : 4u;
+		if (!frame->words || !frame->width || !frame->height || frame->width % pixels_per_word
+			|| frame->words != (uint32_t)(frame->width / pixels_per_word) * frame->height
+			|| frame->page >= pages || atlas_pages[frame->page].bits != frame->bits
+			|| frame->x % pixels_per_word || (uint32_t)frame->x + frame->width > atlas_width
+			|| (uint32_t)frame->y + frame->height > atlas_height
+			|| frame->word < previous_end || (uint64_t)frame->word + frame->words > GAME_SPRITES_SIZE / 4u)
+			goto fail;
+		previous_end = frame->word + frame->words;
 	}
-	free(sprite_assets);
-	sprite_assets = (sprite_asset *)calloc(count, sizeof(*sprite_assets));
-	if (!sprite_assets)
+	atlas_swizzled = (uint8_t *)malloc((size_t)atlas_width * atlas_height);
+	for (unsigned i = 0; i < PSP_ATLAS_CACHE; i++)
 	{
-		fclose(input);
-		return false;
+		atlas_cache[i].linear = (uint8_t *)malloc((size_t)atlas_width * atlas_height);
+		atlas_cache[i].page = -1;
+		if (!atlas_cache[i].linear)
+			goto fail;
 	}
-	previous_payload_end = PSP_SPRITE_HEADER_SIZE + (uint64_t)count * PSP_SPRITE_ENTRY_SIZE;
-	for (uint32_t i = 0; i < count; i++)
-	{
-		uint8_t entry[PSP_SPRITE_ENTRY_SIZE];
-		sprite_asset *asset = &sprite_assets[i];
-		uint64_t end;
-		if (fread(entry, 1, sizeof(entry), input) != sizeof(entry))
-		{
-			free(sprite_assets); sprite_assets = NULL; fclose(input); return false;
-		}
-		asset->word = read_u32_le(entry + 0);
-		asset->words = read_u32_le(entry + 4);
-		asset->width = read_u16_le(entry + 8);
-		asset->height = read_u16_le(entry + 10);
-		asset->bits = entry[12];
-		asset->storage_width = read_u16_le(entry + 14);
-		asset->storage_height = read_u16_le(entry + 16);
-		asset->data_offset = read_u32_le(entry + 20);
-		asset->data_size = read_u32_le(entry + 24);
-		end = (uint64_t)asset->data_offset + asset->data_size;
-		{
-			const uint32_t pixels_per_word = asset->bits == 4 ? 8u : 4u;
-			const uint64_t expected_words = (uint64_t)(asset->width / pixels_per_word) * asset->height;
-			const uint32_t row_bytes = (uint32_t)asset->storage_width * asset->bits / 8u;
-			const bool power_of_two = asset->storage_width && asset->storage_height &&
-				(asset->storage_width & (asset->storage_width - 1u)) == 0 &&
-				(asset->storage_height & (asset->storage_height - 1u)) == 0;
-		if (!asset->words || !asset->width || !asset->height ||
-			(asset->bits != 4 && asset->bits != 8) || asset->width % pixels_per_word != 0 ||
-			asset->words != expected_words || asset->storage_width < asset->width ||
-			asset->storage_height < asset->height || !power_of_two ||
-			asset->storage_width > 512 || asset->storage_height > 512 || row_bytes % 16u != 0 ||
-			asset->word < previous_end || (uint64_t)asset->word + asset->words > GAME_SPRITES_SIZE / 4u ||
-			asset->data_size != (uint32_t)((uint64_t)row_bytes * asset->storage_height) ||
-			asset->data_offset < previous_payload_end || end > (uint64_t)file_length)
-		{
-			free(sprite_assets); sprite_assets = NULL; fclose(input); return false;
-		}
-		previous_end = asset->word + asset->words;
-		previous_payload_end = end;
-		}
-	}
-	sprite_asset_count = count;
+	if (!atlas_swizzled)
+		goto fail;
+	free(table);
+	atlas_page_count = pages;
+	sprite_frame_count = frames;
 	*file_out = input;
 	return true;
+fail:
+	free(table);
+	release_sprite_bundle();
+	fclose(input);
+	return false;
 }
 
-static bool copy_sprite_asset_to_page(const sprite_asset *asset, uint32_t page_start, uint8_t *page)
+/* An atlas page, unswizzled (kept while neighbouring chip words come from it) */
+static const uint8_t *atlas_lookup(uint16_t page)
 {
-	const size_t row_bytes = (size_t)asset->storage_width * asset->bits / 8u;
-	const size_t texel_bytes = row_bytes * asset->storage_height;
-	if (texel_bytes > sprite_scratch_size)
+	const atlas_page_info *info = &atlas_pages[page];
+	atlas_entry *entry;
+	for (unsigned i = 0; i < PSP_ATLAS_CACHE; i++)
+		if (atlas_cache[i].page == (int32_t)page)
+			return atlas_cache[i].linear;
+	entry = &atlas_cache[atlas_hand];
+	entry->page = -1;
+	if (fseek(sprites_file, (long)info->offset, SEEK_SET) != 0
+		|| fread(atlas_swizzled, 1, info->size, sprites_file) != info->size)
+		return NULL;
+	unswizzle_psp(atlas_swizzled, entry->linear, (unsigned)atlas_width * info->bits / 8u, atlas_height);
+	entry->page = (int32_t)page;
+	atlas_hand = (atlas_hand + 1u) % PSP_ATLAS_CACHE;
+	return entry->linear;
+}
+
+/* The chip's bytes for words [page_start, page_start + a page): each frame's rows are read from its atlas page.
+   A frame's x is a multiple of its pixels per word, so a word is four atlas bytes (nibbles swapped for PSM_T4). */
+static bool fill_sprite_page(uint32_t page_start, uint8_t *destination)
+{
+	const uint32_t page_end = page_start + S32_PAGER_BLOCK / 4u;
+	size_t low = 0, high = sprite_frame_count;
+	while (low < high)
 	{
-		uint8_t *grown = (uint8_t *)realloc(sprite_scratch, texel_bytes);
-		if (!grown) return false;
-		sprite_scratch = grown;
-		sprite_scratch_size = texel_bytes;
+		size_t middle = low + (high - low) / 2;
+		if (sprite_frames[middle].word + sprite_frames[middle].words <= page_start)
+			low = middle + 1;
+		else
+			high = middle;
 	}
-	if (texel_bytes > sprite_linear_scratch_size)
+	for (size_t i = low; i < sprite_frame_count && sprite_frames[i].word < page_end; i++)
 	{
-		uint8_t *grown = (uint8_t *)realloc(sprite_linear_scratch, texel_bytes);
-		if (!grown) return false;
-		sprite_linear_scratch = grown;
-		sprite_linear_scratch_size = texel_bytes;
-	}
-	if (fseek(sprites_file, (long)asset->data_offset, SEEK_SET) != 0 ||
-		fread(sprite_scratch, 1, texel_bytes, sprites_file) != texel_bytes)
-		return false;
-	unswizzle_psp(sprite_scratch, sprite_linear_scratch, (unsigned)row_bytes, asset->storage_height);
-	for (unsigned y = 0; y < asset->height; y++)
-	{
-		const unsigned pixels_per_word = asset->bits == 4 ? 8u : 4u;
-		for (unsigned x = 0; x < asset->width; x += pixels_per_word)
+		const sprite_frame *frame = &sprite_frames[i];
+		const unsigned pixels_per_word = frame->bits == 4 ? 8u : 4u;
+		const unsigned per_row = frame->width / pixels_per_word;
+		const size_t row_bytes = (size_t)atlas_width * frame->bits / 8u;
+		const uint8_t *linear = atlas_lookup(frame->page);
+		const uint32_t first = frame->word > page_start ? frame->word : page_start;
+		const uint32_t last = frame->word + frame->words < page_end ? frame->word + frame->words : page_end;
+		if (!linear)
+			return false;
+		for (uint32_t absolute = first; absolute < last; absolute++)
 		{
-			uint32_t value = 0;
-			const uint32_t absolute = asset->word + y * (asset->width / pixels_per_word) + x / pixels_per_word;
-			if (asset->bits == 4)
-			{
-				for (unsigned p = 0; p < 8; p++)
-				{
-					const uint8_t packed = sprite_linear_scratch[(size_t)y * row_bytes + (x + p) / 2u];
-					const uint8_t pen = ((x + p) & 1u) ? packed >> 4 : packed & 15u;
-					value = (value << 4) | pen;
-				}
-			}
+			const uint32_t relative = absolute - frame->word;
+			const unsigned pixel = frame->x + (relative % per_row) * pixels_per_word;
+			const uint8_t *source = linear + (size_t)(frame->y + relative / per_row) * row_bytes
+				+ (frame->bits == 4 ? pixel / 2u : pixel);
+			uint8_t *word = destination + (size_t)(absolute - page_start) * 4u;
+			if (frame->bits == 4)
+				for (unsigned j = 0; j < 4; j++)
+					word[j] = (uint8_t)((source[j] << 4) | (source[j] >> 4));
 			else
-				for (unsigned p = 0; p < 4; p++)
-					value = (value << 8) | sprite_linear_scratch[(size_t)y * row_bytes + x + p];
-			if (absolute >= page_start && absolute < page_start + S32_PAGER_BLOCK / 4u)
-			{
-				uint8_t *destination = page + (absolute - page_start) * 4u;
-				destination[0] = (uint8_t)(value >> 24);
-				destination[1] = (uint8_t)(value >> 16);
-				destination[2] = (uint8_t)(value >> 8);
-				destination[3] = (uint8_t)value;
-			}
+				memcpy(word, source, 4);
 		}
 	}
 	return true;
@@ -259,8 +349,7 @@ const uint8_t *s32_sprite_page_load(uint32_t block)
 {
 	uint8_t *destination;
 	uint32_t page_start;
-	size_t low = 0, high = sprite_asset_count;
-	if (block >= S32_PAGER_SPRITE_BLOCKS || !cache || !sprite_assets)
+	if (block >= S32_PAGER_SPRITE_BLOCKS || !cache || !sprite_frames)
 		return blank_page;
 	if (slot_block[hand] >= 0)
 	{
@@ -270,21 +359,9 @@ const uint8_t *s32_sprite_page_load(uint32_t block)
 	destination = cache + (size_t)hand * S32_PAGER_BLOCK;
 	memset(destination, 0xFF, S32_PAGER_BLOCK);
 	page_start = block * (S32_PAGER_BLOCK / 4u);
-	while (low < high)
-	{
-		size_t middle = low + (high - low) / 2;
-		if (sprite_assets[middle].word + sprite_assets[middle].words <= page_start)
-			low = middle + 1;
-		else
-			high = middle;
-	}
 	s32_video_profile_mark(S32_VIDEO_PROFILE_SPRITE_PAGE_LOAD, true);
-	for (size_t i = low; i < sprite_asset_count && sprite_assets[i].word < page_start + S32_PAGER_BLOCK / 4u; i++)
-		if (!copy_sprite_asset_to_page(&sprite_assets[i], page_start, destination))
-		{
-			memset(destination, 0xFF, S32_PAGER_BLOCK);
-			break;
-		}
+	if (!fill_sprite_page(page_start, destination))
+		memset(destination, 0xFF, S32_PAGER_BLOCK);
 	s32_video_profile_mark(S32_VIDEO_PROFILE_SPRITE_PAGE_LOAD, false);
 	slot_block[hand] = (int32_t)block;
 	s32_sprite_pages[block] = destination;
@@ -331,4 +408,9 @@ pager_result s32_pager_open(const char *directory, unsigned slots)
 	hand = 0;
 	loads = evictions = 0;
 	return PAGER_OK;
+}
+
+const uint8_t *s32_tile_atlas(void)
+{
+	return tile_atlas;
 }

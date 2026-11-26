@@ -29,8 +29,15 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef S32_NO_TILE_ARRAY
+#define TILE_ROW_BYTES(video_tiles, tile, row, scratch) (s32_tile_row((tile), (row), (scratch)), (const uint8_t *)(scratch))
+#else
+#define TILE_ROW_BYTES(video_tiles, tile, row, scratch) (&(video_tiles)[(size_t)(tile) * 128u + (size_t)(row) * 8u])
+#endif
 
 #define WIDTH   S32_VIDEO_MAX_WIDTH
 #define HEIGHT  S32_VIDEO_HEIGHT
@@ -332,6 +339,7 @@ typedef struct tile_cache
 	uint32_t index;        /* the cell's place in the pages, or all ones: none yet */
 	uint32_t color;        /* the cell's color, in its place in a pixel */
 	const uint8_t *line;   /* the 8 bytes of the tile's line (flipped in y already) */
+	uint8_t line_store[8]; /* where they are when the tiles are not in an array */
 	bool flip_x;
 	bool blank;            /* the line has no pen (tile_span only) */
 #ifdef __PSP__
@@ -429,7 +437,8 @@ static void decode_tile_cell(tile_page_cache *entry, unsigned cell_index)
 	for (unsigned y = 0; y < 16; y++)
 	{
 		const unsigned source_y = flip_y ? 15u - y : y;
-		const uint8_t *line = &video.tiles[(size_t)tile * 128u + (size_t)source_y * 8u];
+		uint8_t scratch[8];
+		const uint8_t *line = TILE_ROW_BYTES(video.tiles, tile, source_y, scratch);
 		uint8_t *out = &entry->pens[((cell_y * 16u + y) * TILE_PAGE_WIDTH + cell_x * 16u) / 2u];
 		const uint8_t b0 = line[0], b1 = line[1], b2 = line[2], b3 = line[3];
 		const uint8_t b4 = line[4], b5 = line[5], b6 = line[6], b7 = line[7];
@@ -648,7 +657,8 @@ static uint16_t tile_page_pixel(tile_page_cache *entry, int y, int x)
 		const uint32_t tile = ((uint32_t)entry->bank << 13 | (cell & 0x1fff)) % video.tile_count;
 		const int source_y = (cell & 0x8000) ? 15 - (int)(row & 15u) : (int)(row & 15u);
 		const int source_x = (cell & 0x4000) ? 15 - (int)(column & 15u) : (int)(column & 15u);
-		const uint8_t packed = video.tiles[(size_t)tile * 128u + (size_t)source_y * 8u + byte_of_column[source_x]];
+		uint8_t scratch[8];
+		const uint8_t packed = TILE_ROW_BYTES(video.tiles, tile, source_y, scratch)[byte_of_column[source_x]];
 		const uint8_t pen = (source_x & 1) ? (packed & 0x0f) : (packed >> 4);
 		return pen ? (uint16_t)((((cell >> 4) & 0x1ffu) << 4) | pen) : 0;
 	}
@@ -743,7 +753,7 @@ static uint16_t page_pixel_cached(tile_cache *cache, int page, int bank, int y, 
 
 		cache->index = index;
 		cache->color = (uint32_t)((cell >> 4) & 0x1ff) << 4;
-		cache->line = &video.tiles[(size_t)(tile % video.tile_count) * 128 + (size_t)line * 8];
+		cache->line = TILE_ROW_BYTES(video.tiles, tile % video.tile_count, line, cache->line_store);
 		cache->flip_x = (cell & 0x4000) != 0;
 	}
 	{
@@ -756,6 +766,40 @@ static uint16_t page_pixel_cached(tile_cache *cache, int page, int bank, int y, 
 	}
 }
 
+#ifdef __PSP__
+/* The packed 8-byte pen row of a map cell (decoding the cell on first use), and its color in cache->page_color.
+   NULL for the console's transient override cells. Unlike tile_page_line_for_pixel it expands nothing: tile_span
+   turns the pens straight into output pixels, one pass over the run, with no 16-pixel staging copy. */
+static const uint8_t *tile_page_packed_row(tile_cache *cache, tile_page_cache *entry, int y, int x)
+{
+	const unsigned row = (unsigned)y & 0xffu;
+	const unsigned cell_x = ((unsigned)x & 0x1ffu) >> 4;
+	const unsigned local_cell = ((row >> 4) << 5) | cell_x;
+	uint32_t state;
+
+	if (own_cell_marks && own_cell_marks[(uint32_t)entry->page * 512u + local_cell])
+		return NULL;
+	state = entry->cell_state[local_cell];
+	if (state != 2)
+	{
+		if (__sync_bool_compare_and_swap(&entry->cell_state[local_cell], 0, 1))
+		{
+			decode_tile_cell(entry, local_cell);
+			__sync_synchronize();
+			entry->cell_state[local_cell] = 2;
+		}
+		else
+		{
+			do { state = entry->cell_state[local_cell]; } while (state == 1);
+			if (state == 0)
+				return tile_page_packed_row(cache, entry, y, x);
+		}
+	}
+	cache->page_color = entry->colors[local_cell];
+	return &entry->pens[((size_t)row * TILE_PAGE_WIDTH + (size_t)cell_x * 16u) >> 1];
+}
+#endif
+
 /* A run of pixels along one cell's row of a tilemap's page: 'count' pixels from page column 'x' (0-511, the run stays
    inside its cell of 16), going right (dir 1) or left (dir -1), into 'out'; how many of them are transparent.
    A row of the tile with no pen at all is the whole run at once. */
@@ -765,22 +809,41 @@ static unsigned tile_span(tile_cache *cache, int page, int bank, int y, int x, i
 	tile_page_cache *page_cache = tile_page_for_row(cache, page, bank);
 	if (page_cache)
 	{
-		const uint8_t *line = tile_page_line_for_pixel(cache, page_cache, y, x);
+		const uint8_t *line = tile_page_packed_row(cache, page_cache, y, x);
 		bool any = false;
 		bool solid = true;
 		if (line)
 		{
-			const unsigned column = (unsigned)x & 15u;
-			const uint32_t run_bits = (1u << (unsigned)count) - 1u;
-			const uint32_t sample_mask = dir > 0 ? run_bits << column :
-				run_bits << (column - (unsigned)count + 1u);
-			const uint32_t opaque = cache->page_opaque & sample_mask;
-			if (dir > 0)
-				memcpy(out, cache->page_pixels + column, (size_t)count * sizeof(*out));
-			else
-				for (int i = 0; i < count; i++) out[i] = cache->page_pixels[column - (unsigned)i];
-			any = opaque != 0;
-			solid = opaque == sample_mask;
+			uint32_t w0, w1;
+			memcpy(&w0, line, 4);
+			memcpy(&w1, line + 4, 4);
+			if ((w0 | w1) == 0)
+			{
+				memset(out, 0, (size_t)count * sizeof(*out));
+				return 0;
+			}
+			{
+				const uint16_t color = cache->page_color;
+				const uint16_t *const lut = cache->output_lut;
+				unsigned column = (unsigned)x & 15u;
+				uint16_t any_bits = 0;
+				uint16_t zero_seen = 0;
+
+				for (int i = 0; i < count; i++, column += (unsigned)dir)
+				{
+					const unsigned pen = (line[column >> 1] >> ((column & 1u) << 2)) & 15u;
+					uint16_t pixel = (uint16_t)(color | pen);
+					if (pen == 0)
+						pixel = 0;
+					else if (lut)
+						pixel = lut[pixel & 0x3fffu];
+					out[i] = pixel;
+					any_bits |= pixel;
+					zero_seen |= (uint16_t)(pixel == 0);
+				}
+				any = any_bits != 0;
+				solid = zero_seen == 0;
+			}
 		}
 		else
 		{
@@ -811,7 +874,7 @@ static unsigned tile_span(tile_cache *cache, int page, int bank, int y, int x, i
 
 		cache->index = index;
 		cache->color = (uint32_t)((cell >> 4) & 0x1ff) << 4;
-		cache->line = &video.tiles[(size_t)(tile % video.tile_count) * 128 + (size_t)line * 8];
+		cache->line = TILE_ROW_BYTES(video.tiles, tile % video.tile_count, line, cache->line_store);
 		cache->flip_x = (cell & 0x4000) != 0;
 		memcpy(&first, cache->line, 4);
 		memcpy(&second, cache->line + 4, 4);
@@ -1102,16 +1165,35 @@ static unsigned fill_zoomed(void *source, uint16_t *pixels, int first, int end)
 		}
 		return (any ? FILL_ANY : 0) | (solid ? FILL_SOLID : 0);
 	}
-	const uint32_t absolute_step = row->x_step & 0x80000000u ? 0u - row->x_step : row->x_step;
-	const bool reuse_expanded_row = absolute_step < 0x100000u;
-	for (int x = first; x < end; x++, column += row->x_step)
+	/* Zoomed: expand each 16-pixel source cell once (tile_span), then resample every output pixel that lands in it
+	   with a plain table read, instead of a full tile lookup per output pixel. */
 	{
-		pixels[x] = page_pixel_cached(&row->cache, row->pages[(column >> 29) & 1], row->bank,
-			row->line, (column >> 20) & 0x1ff, reuse_expanded_row);
-		any |= pixels[x] != 0;
-		solid &= pixels[x] != 0;
+		const uint32_t step = row->x_step;
+		int x = first;
+
+		while (x < end)
+		{
+			const uint32_t cell_id = column >> 24;    /* page half and cell column */
+			uint16_t cell[16];
+			uint16_t acc_any = 0;
+			bool acc_solid = true;
+
+			tile_span(&row->cache, row->pages[(column >> 29) & 1], row->bank, row->line,
+				(int)((column >> 20) & 0x1f0), 16, 1, cell);
+			do
+			{
+				const uint16_t pixel = cell[(column >> 20) & 15];
+				pixels[x] = pixel;
+				acc_any |= pixel;
+				acc_solid &= pixel != 0;
+				x++;
+				column += step;
+			} while (x < end && (column >> 24) == cell_id);
+			any |= acc_any != 0;
+			solid &= acc_solid;
+		}
+		return (any ? FILL_ANY : 0) | (solid ? FILL_SOLID : 0);
 	}
-	return (any ? FILL_ANY : 0) | (solid ? FILL_SOLID : 0);
 }
 
 /* What NBG0 or NBG1 draws with, the same on every row: the source at the top row, and how it moves */
@@ -1274,6 +1356,195 @@ static bool gu_layer_frame_supported(void)
 	}
 	return true;
 }
+#endif
+
+static void draw_zoomed(int number);
+static void draw_scrolled(int number);
+static int draw_layers(int mask);
+
+#ifdef __PSP__
+/* ---- tilemap layers the GE draws ----
+   NBG0-3 in their plainest state (no clip window, no row scroll or select, no flip, not zoomed) are 16x16 cells
+   on a grid that scrolls: each visible cell is one textured quad from the tile atlas, its pens colored by the
+   layer's palette table. A layer with any other state is rasterized by the CPU as before. */
+typedef struct gu_tile_candidate
+{
+	uint16_t color, page, slot;
+	int16_t x, y;
+	bool flip_x, flip_y;
+} gu_tile_candidate;
+
+static s32_video_gu_tile gu_tiles[4][S32_VIDEO_GU_TILE_MAX];
+static s32_video_gu_tile_run gu_tile_runs[4][S32_VIDEO_GU_TILE_MAX];
+static s32_video_gu_tile_layer gu_tile_layers[4];
+static const s32_video_gu_tile_layer *gu_tile_surface_layers[LAYERS];   /* this frame's, by layer */
+static uint32_t gu_tile_surface_hash[LAYERS];
+static int gu_ge_mask;
+static uint64_t gu_tile_layers_drawn, gu_tile_cells_drawn, gu_tile_cpu_frames[4];
+
+void s32_video_gu_tile_layers_read_reset(uint64_t *layers, uint64_t *cells, uint64_t cpu_frames[4])
+{
+	*layers = gu_tile_layers_drawn;
+	*cells = gu_tile_cells_drawn;
+	gu_tile_layers_drawn = gu_tile_cells_drawn = 0;
+	for (int i = 0; i < 4; i++)
+	{
+		cpu_frames[i] = gu_tile_cpu_frames[i];
+		gu_tile_cpu_frames[i] = 0;
+	}
+}
+
+static int gu_tile_compare(const void *a, const void *b)
+{
+	const gu_tile_candidate *left = (const gu_tile_candidate *)a;
+	const gu_tile_candidate *right = (const gu_tile_candidate *)b;
+
+	if (left->color != right->color)
+		return left->color < right->color ? -1 : 1;
+	if (left->page != right->page)
+		return left->page < right->page ? -1 : 1;
+	return 0;
+}
+
+/* NBG 'number' as a GE tile layer, or NULL: the frame needs the CPU raster for it */
+static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *hash_out)
+{
+	static gu_tile_candidate candidates[S32_VIDEO_GU_TILE_MAX];
+	const uint8_t *atlas = s32_tile_atlas();
+	int pages[4];
+	int bank;
+	bool flip_x, flip_y;
+	int x0, y0;
+	int count = 0;
+	int run_count = 0;
+	uint32_t hash = 2166136261u;
+	const uint16_t *lut;
+	s32_video_gu_tile *tiles = gu_tiles[number];
+	s32_video_gu_tile_run *runs = gu_tile_runs[number];
+
+	if (!atlas || video.tile_count != 16384u || own_cell_marks != NULL || s32_video_tile_observer != NULL)
+		return NULL;
+	if (bit(video_register(0x02), 11 + number))            /* a clip window */
+		return NULL;
+	flips_of(number, &flip_x, &flip_y);
+	if (flip_x || flip_y)
+		return NULL;
+	bank = pages_of(number, pages);
+	if (number >= 2)
+	{
+		const uint16_t line_control = video_register(0x04);
+
+		if (bit(line_control, number - 2) || bit(line_control, number) || bit(line_control, number + 2))
+			return NULL;                                   /* row scroll, row select or line windows */
+		x0 = (video_register(0x12 + 8 * (uint32_t)number) & 0x3ff) - (video_register(0x30 + 4 * (uint32_t)number) & 0x1ff)
+			- video.side;
+		y0 = video_register(0x16 + 8 * (uint32_t)number) & 0x1ff;
+	}
+	else
+	{
+		const uint32_t scroll = 0x10 + 8 * (uint32_t)number;
+		const uint32_t center = 0x30 + 4 * (uint32_t)number;
+		int x_zoom = video_register(0x50 + 4 * (uint32_t)number) & 0xfff;
+		int y_zoom = bit(video_register(0x00), 14) ? video_register(0x52 + 4 * (uint32_t)number) & 0xfff : x_zoom;
+		uint32_t x_start, source_y;
+
+		if (x_zoom < 0x80)
+			x_zoom = 0x80;
+		if (y_zoom < 0x80)
+			y_zoom = 0x80;
+		if (x_zoom != 0x200 || y_zoom != 0x200)
+			return NULL;                                   /* zoomed */
+		/* draw_zoomed's start at zoom 1:1 (step 1 << 20); the fraction cannot carry into the pixel */
+		x_start = (uint32_t)(video_register(scroll + 2) & 0x3ff) << 20;
+		x_start += (uint32_t)(video_register(scroll) & 0xff00) << 4;
+		source_y = (uint32_t)(video_register(scroll + 6) & 0x1ff) << 20;
+		source_y += (uint32_t)(video_register(scroll + 4) & 0xfe00) << 4;
+		x_start -= (uint32_t)sign_extend(video_register(center), 9) << 20;
+		source_y -= (uint32_t)sign_extend(video_register(center + 2), 9) << 20;
+		x_start += (uint32_t)(video.visible.left - video.side) << 20;
+		source_y += (uint32_t)video.visible.top << 20;
+		x0 = (int)(x_start >> 20);
+		y0 = (int)(source_y >> 20);
+	}
+	lut = gu_prepare_layer_lut(LAYER_NBG0 + number);
+	if (!lut)
+		return NULL;
+
+	{
+		const int width = video.visible.right + 1;
+		const int first_column = x0 & 0x3ff;
+		const int first_row = y0 & 0x1ff;
+		const int offset_x = first_column & 15;
+		const int offset_y = first_row & 15;
+		const int columns = (width + offset_x + 15) / 16;
+		const int rows = (HEIGHT + offset_y + 15) / 16;
+
+		for (int row = 0; row < rows; row++)
+			for (int column = 0; column < columns; column++)
+			{
+				const unsigned u = (unsigned)((first_column & ~15) + column * 16) & 0x3ffu;
+				const unsigned v = (unsigned)((first_row & ~15) + row * 16) & 0x1ffu;
+				const unsigned map_column = u >> 4;
+				const int page = pages[((v >> 8) & 1u) * 2u + (map_column >> 5)];
+				const uint16_t cell = video_word((uint32_t)page * 512u + ((v >> 4) & 15u) * 32u + (map_column & 31u));
+				const uint32_t tile = ((uint32_t)bank << 13 | (cell & 0x1fffu)) % video.tile_count;
+				gu_tile_candidate *out;
+
+				if (s32_video_cell_blank(cell) || count >= S32_VIDEO_GU_TILE_MAX)
+					continue;
+				out = &candidates[count++];
+				out->color = (uint16_t)((cell >> 4) & 0x1ffu);
+				out->page = (uint16_t)(tile >> 10);
+				out->slot = (uint16_t)(tile & 1023u);
+				out->x = (int16_t)(column * 16 - offset_x);
+				out->y = (int16_t)(row * 16 - offset_y);
+				out->flip_x = (cell & 0x4000u) != 0;
+				out->flip_y = (cell & 0x8000u) != 0;
+			}
+	}
+	qsort(candidates, (size_t)count, sizeof(candidates[0]), gu_tile_compare);
+	for (int i = 0; i < count; i++)
+	{
+		const gu_tile_candidate *in = &candidates[i];
+		s32_video_gu_tile *out = &tiles[i];
+		const uint16_t u = (uint16_t)((in->slot & 31u) * 16u);
+		const uint16_t v = (uint16_t)((in->slot >> 5) * 16u);
+
+		out->x = in->x;
+		out->y = in->y;
+		out->u0 = in->flip_x ? (uint16_t)(u + 16u) : u;
+		out->u1 = in->flip_x ? u : (uint16_t)(u + 16u);
+		out->v0 = in->flip_y ? (uint16_t)(v + 16u) : v;
+		out->v1 = in->flip_y ? v : (uint16_t)(v + 16u);
+		if (run_count == 0 || runs[run_count - 1].color != in->color || runs[run_count - 1].page != in->page)
+		{
+			runs[run_count].color = in->color;
+			runs[run_count].page = in->page;
+			runs[run_count].first = (uint16_t)i;
+			runs[run_count].count = 0;
+			run_count++;
+		}
+		runs[run_count - 1].count++;
+		hash = (hash ^ (uint32_t)(uint16_t)out->x) * 16777619u;
+		hash = (hash ^ (uint32_t)(uint16_t)out->y) * 16777619u;
+		hash = (hash ^ out->u0) * 16777619u;
+		hash = (hash ^ out->v0) * 16777619u;
+		hash = (hash ^ out->u1) * 16777619u;
+		hash = (hash ^ out->v1) * 16777619u;
+		hash = (hash ^ in->color) * 16777619u;
+		hash = (hash ^ in->page) * 16777619u;
+	}
+	gu_tile_layers[number].lut = lut;
+	gu_tile_layers[number].atlas = atlas;
+	gu_tile_layers[number].tiles = tiles;
+	gu_tile_layers[number].runs = runs;
+	gu_tile_layers[number].run_count = run_count;
+	gu_tile_layers_drawn++;
+	gu_tile_cells_drawn += (uint64_t)count;
+	*hash_out = hash ? hash : 1u;
+	return &gu_tile_layers[number];
+}
+
 #endif
 
 static void draw_zoomed(int number)
@@ -2001,12 +2272,12 @@ static void draw_sprite_row(const sprite_drawing *sprite, bool from_ram, uint32_
 						const unsigned p6 = (word >> 4) & 15u;
 						const unsigned p7 = word & 15u;
 						if (drawable[p0] && p0 != (unsigned)end_pen) row[x] = pixels[p0];
-						if (drawable[p1]) row[x + x_delta] = pixels[p1];
-						if (drawable[p2]) row[x + 2 * x_delta] = pixels[p2];
-						if (drawable[p3]) row[x + 3 * x_delta] = pixels[p3];
-						if (drawable[p4]) row[x + 4 * x_delta] = pixels[p4];
-						if (drawable[p5]) row[x + 5 * x_delta] = pixels[p5];
-						if (drawable[p6]) row[x + 6 * x_delta] = pixels[p6];
+						{ uint16_t *const d_ = &row[x + x_delta]; const uint16_t o_ = *d_; *d_ = drawable[p1] ? pixels[p1] : o_; }
+						{ uint16_t *const d_ = &row[x + 2 * x_delta]; const uint16_t o_ = *d_; *d_ = drawable[p2] ? pixels[p2] : o_; }
+						{ uint16_t *const d_ = &row[x + 3 * x_delta]; const uint16_t o_ = *d_; *d_ = drawable[p3] ? pixels[p3] : o_; }
+						{ uint16_t *const d_ = &row[x + 4 * x_delta]; const uint16_t o_ = *d_; *d_ = drawable[p4] ? pixels[p4] : o_; }
+						{ uint16_t *const d_ = &row[x + 5 * x_delta]; const uint16_t o_ = *d_; *d_ = drawable[p5] ? pixels[p5] : o_; }
+						{ uint16_t *const d_ = &row[x + 6 * x_delta]; const uint16_t o_ = *d_; *d_ = drawable[p6] ? pixels[p6] : o_; }
 						if (drawable[p7] && p7 != (unsigned)end_pen) row[x + 7 * x_delta] = pixels[p7];
 						x += 8 * x_delta;
 						remaining -= 8;
@@ -2043,8 +2314,8 @@ static void draw_sprite_row(const sprite_drawing *sprite, bool from_ram, uint32_
 						const unsigned p2 = (word >> 8) & 255u;
 						const unsigned p3 = word & 255u;
 						if (drawable[p0] && p0 != (unsigned)end_pen) row[x] = pixels[p0];
-						if (drawable[p1]) row[x + x_delta] = pixels[p1];
-						if (drawable[p2]) row[x + 2 * x_delta] = pixels[p2];
+						{ uint16_t *const d_ = &row[x + x_delta]; const uint16_t o_ = *d_; *d_ = drawable[p1] ? pixels[p1] : o_; }
+						{ uint16_t *const d_ = &row[x + 2 * x_delta]; const uint16_t o_ = *d_; *d_ = drawable[p2] ? pixels[p2] : o_; }
 						if (drawable[p3] && p3 != (unsigned)end_pen) row[x + 3 * x_delta] = pixels[p3];
 						x += 4 * x_delta;
 						remaining -= 4;
@@ -2100,12 +2371,12 @@ static void draw_sprite_row(const sprite_drawing *sprite, bool from_ram, uint32_
 						const unsigned p6 = (word >> 4) & 15u;
 						const unsigned p7 = word & 15u;
 						if (p0 && p0 != (unsigned)end_pen) row[x] = (uint16_t)(color | p0);
-						if (p1) row[x + x_delta] = (uint16_t)(color | p1);
-						if (p2) row[x + 2 * x_delta] = (uint16_t)(color | p2);
-						if (p3) row[x + 3 * x_delta] = (uint16_t)(color | p3);
-						if (p4) row[x + 4 * x_delta] = (uint16_t)(color | p4);
-						if (p5) row[x + 5 * x_delta] = (uint16_t)(color | p5);
-						if (p6) row[x + 6 * x_delta] = (uint16_t)(color | p6);
+						{ uint16_t *const d_ = &row[x + x_delta]; const uint16_t o_ = *d_; *d_ = p1 ? (uint16_t)(color | p1) : o_; }
+						{ uint16_t *const d_ = &row[x + 2 * x_delta]; const uint16_t o_ = *d_; *d_ = p2 ? (uint16_t)(color | p2) : o_; }
+						{ uint16_t *const d_ = &row[x + 3 * x_delta]; const uint16_t o_ = *d_; *d_ = p3 ? (uint16_t)(color | p3) : o_; }
+						{ uint16_t *const d_ = &row[x + 4 * x_delta]; const uint16_t o_ = *d_; *d_ = p4 ? (uint16_t)(color | p4) : o_; }
+						{ uint16_t *const d_ = &row[x + 5 * x_delta]; const uint16_t o_ = *d_; *d_ = p5 ? (uint16_t)(color | p5) : o_; }
+						{ uint16_t *const d_ = &row[x + 6 * x_delta]; const uint16_t o_ = *d_; *d_ = p6 ? (uint16_t)(color | p6) : o_; }
 						if (p7 && p7 != (unsigned)end_pen) row[x + 7 * x_delta] = (uint16_t)(color | p7);
 						x += 8 * x_delta;
 						remaining -= 8;
@@ -2143,8 +2414,8 @@ static void draw_sprite_row(const sprite_drawing *sprite, bool from_ram, uint32_
 						const unsigned p2 = (word >> 8) & 255u;
 						const unsigned p3 = word & 255u;
 						if (p0 && p0 != (unsigned)end_pen) row[x] = (uint16_t)(color | p0);
-						if (p1) row[x + x_delta] = (uint16_t)(color | p1);
-						if (p2) row[x + 2 * x_delta] = (uint16_t)(color | p2);
+						{ uint16_t *const d_ = &row[x + x_delta]; const uint16_t o_ = *d_; *d_ = p1 ? (uint16_t)(color | p1) : o_; }
+						{ uint16_t *const d_ = &row[x + 2 * x_delta]; const uint16_t o_ = *d_; *d_ = p2 ? (uint16_t)(color | p2) : o_; }
 						if (p3 && p3 != (unsigned)end_pen) row[x + 3 * x_delta] = (uint16_t)(color | p3);
 						x += 4 * x_delta;
 						remaining -= 4;
@@ -3477,13 +3748,15 @@ static void mix(int drawn)
 			const mix_layer *entry = &frame.no_sprite_order[i];
 			s32_video_gu_surface *out = &surfaces[surface_count++];
 			memset(out, 0, sizeof(*out));
-			out->pixels = video.layers[entry->index].pixels;
+			out->tile_layer = gu_tile_surface_layers[entry->index];
+			out->pixels = out->tile_layer ? NULL : video.layers[entry->index].pixels;
 			out->stride = video.layers[entry->index].stride;
 			out->palette_base = entry->palette_base;
 			out->shift = entry->shift;
 			out->index = entry->index;
 			out->palette_epoch = gu_layer_palette_epoch[entry->index];
-			out->content_epoch = layer_raster_content_epoch[entry->index];
+			out->content_epoch = out->tile_layer ? gu_tile_surface_hash[entry->index] :
+				layer_raster_content_epoch[entry->index];
 			out->dirty_rows = entry->index == LAYER_TEXT && psp_text_partial_drawn ?
 				layer_raster_upload_rows : NULL;
 			out->priority = entry->priority;
@@ -3554,6 +3827,13 @@ static void mix(int drawn)
 		if (gu_compositor(&gu_frame, gu_compositor_userdata))
 			return;
 	}
+	if (gu_ge_mask != 0)
+	{
+		/* no fallback: the layers the GE was to draw exist nowhere else */
+		fprintf(stderr, "FATAL: the GE compositor did not take a frame with GE tile layers (mask %02x)\n", (unsigned)gu_ge_mask);
+		fflush(stderr);
+		abort();
+	}
 #endif
 	s32_workers_rows(mix_rows, &frame, video.visible.top, video.visible.bottom);
 }
@@ -3592,14 +3872,38 @@ void s32_video_draw_frame(void)
 	}
 	{
 		int drawn;
-		const int layer_mask = layers_to_draw();
+		int layer_mask = layers_to_draw();
 #ifdef __PSP__
 		bool direct_targets = false;
 		bool layers_unchanged = false;
 		bool cached_targets_invalid = false;
 		bool cached_vram_changed = false;
 		bool common_key_matches = false;
-		int raster_mask = layer_mask;
+		int ge_mask = 0;
+		int raster_mask;
+
+		/* NBG layers the GE draws from the atlas are not rasterized: they leave the raster cache's masks */
+		gu_ge_mask = 0;
+		memset(gu_tile_surface_layers, 0, sizeof(gu_tile_surface_layers));
+		if (gu_compositor != NULL)
+			for (int number = 0; number < 4; number++)
+				if (layer_mask & (1 << (LAYER_NBG0 + number)))
+				{
+					uint32_t hash = 0;
+					const s32_video_gu_tile_layer *plan = gu_plan_tile_layer(number, &hash);
+
+					if (plan)
+					{
+						gu_tile_surface_layers[LAYER_NBG0 + number] = plan;
+						gu_tile_surface_hash[LAYER_NBG0 + number] = hash;
+						ge_mask |= 1 << (LAYER_NBG0 + number);
+					}
+					else
+						gu_tile_cpu_frames[number]++;
+				}
+		gu_ge_mask = ge_mask;
+		layer_mask &= ~ge_mask;
+		raster_mask = layer_mask;
 		psp_text_partial_update = false;
 		psp_text_partial_drawn = false;
 		memset(layer_raster_upload_rows, 0, sizeof(layer_raster_upload_rows));
@@ -3749,15 +4053,12 @@ void s32_video_draw_frame(void)
 			else
 			{
 				/* A failed direct lock cannot mix precoloured cached targets with raw
-				   software rows. Allocate only the active reference layers; if even that
-				   fails, present a black frame rather than dereferencing a null buffer. */
+				   software rows: the active reference layers get storage of their own. */
 				if (!ensure_psp_layer_storage(layer_mask))
 				{
-					release_psp_layer_storage();
-					memset(video.frame, 0, (size_t)HEIGHT * width * sizeof(video.frame[0][0]));
-					layer_raster_cache_valid = false;
-					s32_video_profile_mark(S32_VIDEO_PROFILE_LAYERS, false);
-					return;
+					fprintf(stderr, "FATAL: no memory for the layer storage of the frame (layer mask %02x)\n", (unsigned)layer_mask);
+					fflush(stderr);
+					abort();
 				}
 				for (int i = 0; i < LAYERS; i++)
 				{
@@ -3797,6 +4098,7 @@ void s32_video_draw_frame(void)
 		}
 		else
 			drawn = drawn_mask;
+		drawn |= ge_mask;
 		/* PSP native layer buffers persist until renderer shutdown. On a cache hit we reuse
 		   their unlocked pixels directly, avoiding both tile rasterization and buffer writes. */
 #else
@@ -3806,6 +4108,8 @@ void s32_video_draw_frame(void)
 		mix(drawn);
 		s32_video_profile_mark(S32_VIDEO_PROFILE_MIX, false);
 #ifdef __PSP__
+		gu_ge_mask = 0;
+		memset(gu_tile_surface_layers, 0, sizeof(gu_tile_surface_layers));
 		if (direct_targets || layers_unchanged)
 			release_psp_layer_storage();
 		video.layers_precolored = false;
@@ -3825,12 +4129,16 @@ bool s32_video_cell_blank(uint16_t cell)
 
 	if (blank_tiles[tile] == 0)
 	{
+#ifdef S32_NO_TILE_ARRAY
+		blank_tiles[tile] = s32_tile_blank(tile) ? 1 : 2;
+#else
 		const uint8_t *bytes = &video.tiles[(size_t)tile * 128];
 		int index = 0;
 
 		while (index < 128 && bytes[index] == 0)
 			index++;
 		blank_tiles[tile] = index == 128 ? 1 : 2;
+#endif
 	}
 	return blank_tiles[tile] == 1;
 }

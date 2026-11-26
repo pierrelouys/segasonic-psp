@@ -26,6 +26,23 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* The V60 and the Z80 let a halfword or word sit at any address, and the game's variables and tables do
+   (a word at 0x207FE2, tables at odd sound ROM offsets). The PSP's MIPS core raises an address error on
+   such an access (PPSSPP quietly allows it), so every access that reaches work RAM, the program ROM or the
+   sound RAM/ROM goes through these types, which the compiler loads and stores a byte-safe way on such
+   targets and as a plain load or store where unaligned access is free. */
+#if defined(__GNUC__) || defined(__clang__)
+typedef uint16_t __attribute__((aligned(1))) s32_u16;
+typedef uint32_t __attribute__((aligned(1))) s32_u32;
+typedef int16_t  __attribute__((aligned(1))) s32_s16;
+typedef int32_t  __attribute__((aligned(1))) s32_s32;
+#else
+typedef uint16_t s32_u16;
+typedef uint32_t s32_u32;
+typedef int16_t  s32_s16;
+typedef int32_t  s32_s32;
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

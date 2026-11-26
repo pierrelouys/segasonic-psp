@@ -685,14 +685,14 @@ _Static_assert(sizeof(struct effect_header) == 0x2, "struct effect_header has th
 #define REGISTER_VALUE_PAIR(address) ((const struct register_value_pair *)sound_rom_at(address))
 #define VOICE_CHIP_CODES(address) ((const uint8_t *)sound_rom_at(address))
 #define NOTE_LEVELS(address) ((const uint8_t *)sound_rom_at(address))
-#define FM_FNUMBERS(address) ((const uint16_t *)sound_rom_at(address))
-#define FM_FNUMBER_RUNS(address) ((const uint16_t *)sound_rom_at(address))
-#define PCM_PITCH_STEPS(address) ((const uint16_t *)sound_rom_at(address))
-#define PCM_PITCH_RUNS(address) ((const uint16_t *)sound_rom_at(address))
+#define FM_FNUMBERS(address) ((const s32_u16 *)sound_rom_at(address))
+#define FM_FNUMBER_RUNS(address) ((const s32_u16 *)sound_rom_at(address))
+#define PCM_PITCH_STEPS(address) ((const s32_u16 *)sound_rom_at(address))
+#define PCM_PITCH_RUNS(address) ((const s32_u16 *)sound_rom_at(address))
 #define FM_REGISTER_NUMBERS(address) ((const uint8_t *)sound_rom_at(address))
 #define FM_PATCH_BYTES(address) ((const uint8_t *)sound_rom_at(address))
 #define PLAYLIST_BYTES(address) ((const uint8_t *)sound_rom_at(address))
-#define TABLE_WORDS(address) ((const uint16_t *)sound_rom_at(address))
+#define TABLE_WORDS(address) ((const s32_u16 *)sound_rom_at(address))
 #define SOUND_LIST(address) ((const struct sound_list *)sound_rom_at(address))
 #define SOUND_HEADER(address) ((const struct sound_header *)sound_rom_at(address))
 #define SONG_RECORD(address) ((const struct song_record *)sound_rom_at(address))
@@ -712,11 +712,11 @@ _Static_assert(sizeof(struct effect_header) == 0x2, "struct effect_header has th
 #define fm_level_registers_ADDRESS 0x1360u
 #define fm_level_registers ((const uint8_t *)sound_rom_at(fm_level_registers_ADDRESS))
 #define fm_fnum_tables_ADDRESS 0x137Cu
-#define fm_fnum_tables ((const uint16_t *)sound_rom_at(fm_fnum_tables_ADDRESS))
+#define fm_fnum_tables ((const s32_u16 *)sound_rom_at(fm_fnum_tables_ADDRESS))
 #define velocity_levels_ADDRESS 0x1BFEu
 #define velocity_levels ((const uint8_t *)sound_rom_at(velocity_levels_ADDRESS))
 #define pcm_pitch_tables_ADDRESS 0x1E96u
-#define pcm_pitch_tables ((const uint16_t *)sound_rom_at(pcm_pitch_tables_ADDRESS))
+#define pcm_pitch_tables ((const s32_u16 *)sound_rom_at(pcm_pitch_tables_ADDRESS))
 #define FM_VOICE_ADDRESS(n) (0xE490u + (n) * 0x12u)    /* the 12 of them, from 0 */
 #define MIDI_PART_ADDRESS(n) (0xE300u + (n) * 0x9u)    /* the 13 of them, from 0 */
 #define SAMPLE_VOICE_ADDRESS(n) (0xE400u + (n) * 0x12u)    /* the 8 of them, from 0 */
