@@ -33,6 +33,8 @@ bool s32_psp_video_draw_tile_layer(const void *layer, unsigned alpha);
 /* One priority group's sprites (an s32_video_gu_sprite_group) drawn from the resident sprite atlas pages, each a
    textured quad with the group's colors as the CLUT; alpha as for draw_abgr1555. */
 bool s32_psp_video_draw_sprites(const void *pass, unsigned alpha);
+/* what the last failed composition step was (for the abort message) */
+const char *s32_psp_video_failure(void);
 /* Draw a frame's sprites (an s32_video_gu_sprite_set) into the GE sprite buffer; right after begin_composition */
 bool s32_psp_video_render_sprite_buffer(const void *set);
 bool s32_psp_video_end_composition(void);

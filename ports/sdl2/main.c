@@ -2361,7 +2361,9 @@ static bool psp_gu_native_begin(void *userdata)
         return false;
     if (psp_gu_native_set.count > 0 && !s32_psp_video_render_sprite_buffer(&psp_gu_native_set))
     {
+        /* the composition begin_composition opened is closed here: the queue does not call end() after a failed begin */
         psp_gu_native_submit_failed = true;
+        (void)s32_psp_video_cancel_composition();
         return false;
     }
     return true;
@@ -2658,7 +2660,8 @@ fallback:
         if (frame->surfaces[i].tile_layer)
         {
             /* no fallback: the layer exists only on the GE */
-            fprintf(stderr, "FATAL: GE composition with tile layers failed: %s\n", psp_gu_fallback_names[fallback_reason]);
+            fprintf(stderr, "FATAL: GE composition with tile layers failed: %s (%s)\n", psp_gu_fallback_names[fallback_reason],
+                s32_psp_video_failure());
             fflush(stderr);
             abort();
         }
@@ -3208,6 +3211,22 @@ static void tell_console_settings(void)
 }
 #endif
 
+/* A stick's axis (-32768..32767) as -1..1 with a dead zone: nothing within STICK_ROLL_DEAD of the center, and the
+   rest of the throw spread over what is left (the PSP's stick rests off center and drifts) */
+#define STICK_ROLL_DEAD 12000
+static double stick_axis(int value)
+{
+	const int magnitude = value < 0 ? -value : value;
+	double scaled;
+
+	if (magnitude <= STICK_ROLL_DEAD)
+		return 0.0;
+	scaled = (double)(magnitude - STICK_ROLL_DEAD) / (32767.0 - STICK_ROLL_DEAD);
+	if (scaled > 1.0)
+		scaled = 1.0;
+	return value < 0 ? -scaled : scaled;
+}
+
 #ifdef SEGASONIC_HANDHELD
 /* A game device's build (the Switch's, a handheld's, Android's): one screen and the device's own controls, so
    the picture is fixed, the whole screen and smooth pixels, whatever segasonic.ini says; OPTIONS has no
@@ -3482,8 +3501,8 @@ static void on_controls_update(void)
 
 		if (!pad)
 			continue;
-		controls.roll_x[player] -= (int)lround(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX) / 32767.0 * settings.stick_roll);
-		controls.roll_y[player] += (int)lround(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY) / 32767.0 * settings.stick_roll);
+		controls.roll_x[player] -= (int)lround(stick_axis(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX)) * settings.stick_roll);
+		controls.roll_y[player] += (int)lround(stick_axis(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY)) * settings.stick_roll);
 #ifndef SEGASONIC_CONSOLE
 		controls.button[player] |= SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_A) != 0;
 		controls.start[player] |= SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START) != 0;
@@ -3561,16 +3580,31 @@ static void play_frame(void)
 		s32_fm_half_rate = 2;    /* PSP: render FM once per four samples (clocking stays exact) */
 #endif
 #ifdef __PSP__
+	/* The FM, the PCM and the mix are made on the Media Engine: this frame posts the job that mixes the frame before's
+	   samples, and takes the result of the job before it (so the sound is one more frame late, and nothing waits) */
 	{
 		const uint64_t audio_chips_started = SDL_GetPerformanceCounter();
+		s32_mix_job job;
+		uint64_t output_started;
+		uint32_t got;
+
 		sound_chips_end_frame(s32_board.cycles);
-		for (int chip = 0; chip < 3; chip++)
-		{
-			size_t count;
-			const int32_t *samples = sound_chips_frame_samples(chip, &count);
-			keep(&chips[chip], samples, count);
-		}
+		sound_chips_mix_ends(job.upto);
+		job.fm_gain = (int32_t)fm_gain;
+		job.pcm_gain = (int32_t)pcm_gain;
+		job.fm_step = chips[0].step;
+		job.pcm_step = chips[2].step;
+		job.limit = OUTPUT_RATE / 20;
+		s32_mix_me_post(&job);
+		got = s32_mix_me_take(mix);
 		profile_audio_chip_ticks += SDL_GetPerformanceCounter() - audio_chips_started;
+		if (got)
+		{
+			output_started = SDL_GetPerformanceCounter();
+			psp_audio_submit(mix, got);
+			profile_audio_output_ticks += SDL_GetPerformanceCounter() - output_started;
+		}
+		return;
 	}
 #else
 	sound_chips_end_frame(s32_board.cycles);
@@ -4113,7 +4147,7 @@ static void log_pace(bool frame_made)
 			{
 				uint64_t loads, evictions;
 				s32_pager_stats(&loads, &evictions);
-				fprintf(stderr, "  sprite-page cache misses +%llu; evictions +%llu; file read+LZ4 %.3f ms/emulated-frame (subset of sprite draw)\n",
+				fprintf(stderr, "  sprite-page cache misses +%llu; evictions +%llu; sprite page load (read, mask, copy) %.3f ms/emulated-frame (subset of sprite draw)\n",
 					(unsigned long long)(loads - profile_pager_loads_seen),
 					(unsigned long long)(evictions - profile_pager_evictions_seen),
 					1000.0 * (double)video_phase_ticks[S32_VIDEO_PROFILE_SPRITE_PAGE_LOAD] / (double)frequency / frames);
@@ -4241,6 +4275,14 @@ static void log_pace(bool frame_made)
 						(unsigned long long)tile_layers, (unsigned long long)tile_cells,
 						(unsigned long long)cpu_frames[0], (unsigned long long)cpu_frames[1],
 						(unsigned long long)cpu_frames[2], (unsigned long long)cpu_frames[3]);
+					{
+						uint64_t rejects[32];
+						s32_video_gu_tile_rejects_read_reset(rejects);
+						fprintf(stderr, "  GE tile layer refusals by cause: atlas/observer %llu; row scroll/select/line windows %llu; clip over 8 rects %llu; clipped away %llu; palette %llu; over 4096 cells %llu; zoomed over 512 cells %llu\n",
+							(unsigned long long)rejects[1], (unsigned long long)rejects[2], (unsigned long long)rejects[3],
+							(unsigned long long)rejects[4], (unsigned long long)rejects[5], (unsigned long long)rejects[6],
+							(unsigned long long)rejects[7]);
+					}
 				}
 				psp_gu_composed_frames = psp_gu_fallback_frames = psp_gu_direct_layer_frames = psp_gu_cached_target_frames = 0;
 				psp_gu_ge_blend_frames = psp_gu_ge_blended_surfaces = 0;
@@ -4534,14 +4576,16 @@ static game_data_result load_assets(const char *base, const char *saves, char *p
 			size_t bytes = 0;
 			void *pool = NULL;
 			s32_sprite_atlas_size(&atlas_w, &atlas_h);
-			if (psp_memory_sample(&free_kib, &top_kib, &used_kib) && top_kib * 1024u > 2560u * 1024u)
+			/* what is left must hold the layer textures of the busiest scene (256 KiB each, up to eight), the tilemap
+			   cache and the display list: 3 MiB */
+			if (psp_memory_sample(&free_kib, &top_kib, &used_kib) && top_kib * 1024u > 3072u * 1024u)
 			{
-				bytes = (size_t)top_kib * 1024u - 2048u * 1024u;
-				if (bytes > 2048u * 1024u)
-					bytes = 2048u * 1024u;
+				bytes = (size_t)top_kib * 1024u - 3072u * 1024u;
+				if (bytes > 2560u * 1024u)
+					bytes = 2560u * 1024u;
 				pool = malloc(bytes);
 			}
-			if (!pool || bytes < (size_t)atlas_w * atlas_h * 4u)
+			if (!pool || bytes < (size_t)atlas_w * atlas_h * 2u)
 			{
 				fprintf(stderr, "FATAL: no memory for the sprite page cache (heap top block %u KiB)\n", top_kib);
 				abort();

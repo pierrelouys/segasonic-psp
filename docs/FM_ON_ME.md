@@ -51,3 +51,24 @@ ME runs them.
 * While the ME runs, `kcall.prx` is written beside `EBOOT.PBP`.
 
 Frame hashes (`sound_chips_frame_hash`) are not computed on this path; they are for the host reference tests.
+
+## The PCM and the mix on the ME (not compiled or run)
+
+The RF5C68 is the third ring (chip 2): the CPU's chip stays a register file and wave memory for the Z80's reads, counts
+its samples (`pcm_catch_up` no longer generates), and posts every register write, run of wave memory writes (same
+sample, next addresses, up to 32 bytes: `KIND_PCM_MEM`) and ROM page mapping (`KIND_PCM_MAP`) to the ME, which keeps
+its own chip and 64 KB wave memory (`fm_me_set_pcm`, before the start).
+
+The mix is a job (`s32_mix_job`): at the end of a frame the port posts the gains, steps and where the frame before
+ended in each chip's samples; the ME resamples and mixes them as `play_frame` did (same 16.16 linear steps, same
+gains, same clamp) into the job's own buffer and sets the rings' `consumed` itself. The CPU takes the job before the
+one it posted (`s32_mix_me_take`), so it never waits for the ME and the sound is one more frame late (about 17 ms).
+The CPU no longer copies or resamples any sample.
+
+## The ME's own memory (eDRAM)
+
+The state only the ME uses (both YM3438 chips, the RF5C68 and its 64 KB wave memory, the mix position) does not live in
+main RAM. The core's entry code puts the ME's stack pointer at the top of its eDRAM (0x80200000 or 0x80400000 by model),
+and `meLibOnProcess` never returns, so its locals stay there. It holds that state as locals, copied once from the CPU's
+seeds by `me_local_init` before the ME answers, and `g_local` points to them. No allocator is used. The sample rings, the
+event rings and the mix jobs and output stay in main RAM because the CPU reads and writes them.

@@ -39,6 +39,10 @@ void sound_chips_timers_due(uint64_t time);
 
 /* The frame ends at 'time': the samples that start before it are the frame's */
 void sound_chips_end_frame(uint64_t time);
+#ifdef S32_FM_ME
+/* the samples of each chip (FM 0, FM 1, PCM) the frame before delivered: what the next mix job may use */
+void sound_chips_mix_ends(uint32_t upto[3]);
+#endif
 
 /* The frame's samples of chip 0 or 1 (YM3438) or 2 (RF5C68), left and right interleaved */
 const int32_t *sound_chips_frame_samples(int chip, size_t *count);

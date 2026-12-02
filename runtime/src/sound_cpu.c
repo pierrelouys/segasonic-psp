@@ -147,21 +147,32 @@ void sound_invalid_jump(uint32_t address)
 
 /* ---- the board's side ---- */
 
+/* The board calls this on every event of its own, and on most the Z80 has nothing to run (its clock is already past
+   the board's): those calls do nothing, and must not cost a read of the system clock for the timing marks either. */
 static void on_time_passes(uint64_t until)
 {
-#ifdef __PSP__
-	s32_video_profile_mark(S32_VIDEO_PROFILE_SOUND_CPU, true);
-#endif
 	if (z80.held)
 	{
+#ifdef __PSP__
+		const bool timed = until >= sound_chips_next_timer;    /* a timer runs out: the only work there is */
+
+		if (timed)
+			s32_video_profile_mark(S32_VIDEO_PROFILE_SOUND_CPU, true);
+#endif
 		sound_chips_timers_due(until);
 		if (z80.clock < until)
 			z80.clock = until;
 #ifdef __PSP__
-		s32_video_profile_mark(S32_VIDEO_PROFILE_SOUND_CPU, false);
+		if (timed)
+			s32_video_profile_mark(S32_VIDEO_PROFILE_SOUND_CPU, false);
 #endif
 		return;
 	}
+	if (z80.running && z80.clock >= until)
+		return;
+#ifdef __PSP__
+	s32_video_profile_mark(S32_VIDEO_PROFILE_SOUND_CPU, true);
+#endif
 	if (!z80.running)
 	{
 		z80.running = true;

@@ -76,9 +76,8 @@ static struct
 	size_t frame_counts[3];
 	size_t frame_capacity[3];
 #ifdef S32_FM_ME
-	int32_t *held[3];                   /* the PCM's frame before, waiting its turn (the FM's comes a frame late from the ME) */
-	size_t held_counts[3];
-	size_t held_capacity[3];
+	uint64_t pcm_pending;               /* where the frame before ended, in PCM samples */
+	uint32_t mix_upto[3];               /* what the next mix job may use: where the frame before ended, chip by chip */
 #endif
 } sound = { .override = NO_TIMER, .next_timer = NO_TIMER };
 
@@ -97,7 +96,7 @@ static uint64_t now(void)
 	return sound.override != NO_TIMER ? sound.override : s32_board.sound_cycles;
 }
 
-static void reserve_samples(sample_buffer *buffer, size_t additional)
+__attribute__((unused)) static void reserve_samples(sample_buffer *buffer, size_t additional)
 {
 	const size_t needed = buffer->count + additional;
 	size_t capacity;
@@ -309,6 +308,16 @@ static void fm_write(int chip, int offset, uint8_t data)
 
 /* ---- the RF5C68 ---- */
 
+#ifdef S32_FM_ME
+/* The PCM is made on the ME too: here the chip only counts its samples, and what happens to it is posted in order */
+static void pcm_catch_up(uint64_t time)
+{
+	const uint64_t due = (time * S32_PCM_CLOCK + PCM_NUMERATOR - 1) / PCM_NUMERATOR;
+
+	if (due > sound.pcm_samples)
+		sound.pcm_samples = due;
+}
+#else
 static void pcm_catch_up(uint64_t time)
 {
 	const uint64_t due = (time * S32_PCM_CLOCK + PCM_NUMERATOR - 1) / PCM_NUMERATOR;
@@ -336,10 +345,15 @@ static void pcm_catch_up(uint64_t time)
 #endif
 }
 
+#endif
+
 static void pcm_write(int offset, uint8_t data)
 {
 	pcm_catch_up(now());
 	s32_pcm_write(&sound.pcm, offset, data);
+#ifdef S32_FM_ME
+	s32_pcm_me_write((uint32_t)sound.pcm_samples, offset, data);
+#endif
 }
 
 static uint8_t pcm_memory_read(int offset)
@@ -350,6 +364,9 @@ static uint8_t pcm_memory_read(int offset)
 static void pcm_memory_write(int offset, uint8_t data)
 {
 	pcm_catch_up(now());
+#ifdef S32_FM_ME
+	s32_pcm_me_mem((uint32_t)sound.pcm_samples, (uint16_t)((sound.pcm.wave_bank | (uint32_t)offset) & 0xffffu), data);
+#endif
 	s32_pcm_memory_write(&sound.pcm, offset, data);
 }
 
@@ -358,7 +375,19 @@ static int pcm_memory_map_page(int offset, const uint8_t *source)
 	/* Match pcm_memory_write(): samples due before the wave-memory mutation must
 	   be generated from the old page, not the newly mapped ROM page. */
 	pcm_catch_up(now());
+#ifdef S32_FM_ME
+	{
+		const uint32_t address = (sound.pcm.wave_bank | (uint32_t)offset) & 0xffffu;
+		const int mapped = s32_pcm_memory_map_page(&sound.pcm, offset, source);
+
+		if (mapped)
+			s32_pcm_me_map((uint32_t)sound.pcm_samples, address >> 8, s32_board.sound_rom,
+				(uint32_t)(source - s32_board.sound_rom));
+		return mapped;
+	}
+#else
 	return s32_pcm_memory_map_page(&sound.pcm, offset, source);
+#endif
 }
 
 /* ---- frames ---- */
@@ -373,7 +402,7 @@ static uint64_t hash_bytes(const void *data, size_t size, uint64_t hash)
 }
 
 /* the samples before sample number 'due': hashed and moved to the frame's list 'which' */
-static uint64_t take(sample_buffer *buffer, uint64_t due, uint64_t hash, int which)
+__attribute__((unused)) static uint64_t take(sample_buffer *buffer, uint64_t due, uint64_t hash, int which)
 {
 	size_t values = (size_t)(due - buffer->first) * 2;
 
@@ -393,54 +422,12 @@ static uint64_t take(sample_buffer *buffer, uint64_t due, uint64_t hash, int whi
 }
 
 #ifdef S32_FM_ME
-/* The previous frame's FM list (in 'which') from the ME's ring */
-static void take_from_me(fm_host *host, uint64_t upto, int which)
-{
-	const size_t count = (size_t)(upto - host->me_taken);
-	const size_t values = count * 2;
-
-	if (count)
-	{
-#ifdef __PSP__
-		s32_video_profile_mark(S32_VIDEO_PROFILE_SOUND_FM_CATCHUP, true);
-#endif
-		s32_fm_me_wait(host->number, (uint32_t)upto);
-		if (values > sound.frame_capacity[which])
-		{
-			sound.frame_capacity[which] = values;
-			sound.frame[which] = (int32_t *)realloc(sound.frame[which], values * sizeof(int32_t));
-		}
-		s32_fm_me_read(host->number, (uint32_t)host->me_taken, (uint32_t)count, sound.frame[which]);
-#ifdef __PSP__
-		s32_video_profile_mark(S32_VIDEO_PROFILE_SOUND_FM_CATCHUP, false);
-#endif
-	}
-	sound.frame_counts[which] = values;
-	host->me_taken = upto;
-}
-
-/* The PCM's frame goes to the wait and the one that waited comes out */
-static void hold_frame(int which)
-{
-	int32_t *data = sound.frame[which];
-	const size_t count = sound.frame_counts[which];
-	const size_t capacity = sound.frame_capacity[which];
-
-	sound.frame[which] = sound.held[which];
-	sound.frame_counts[which] = sound.held_counts[which];
-	sound.frame_capacity[which] = sound.held_capacity[which];
-	sound.held[which] = data;
-	sound.held_counts[which] = count;
-	sound.held_capacity[which] = capacity;
-}
-
-/* A frame: the ME works on this frame's events while the CPU goes on with the next, and the frame's samples are
-   handed over at the end of that one. All three chips come a frame late so that they stay together (the PCM waits a
-   frame in held; the FM comes from the ring a frame behind). The first frame has none. */
+/* A frame: the ME works on this frame's events while the CPU goes on with the next, and mixes the samples of the frame
+   before (a mix job, posted by the port with 'sound_chips_mix_ends'; its result comes a frame later). All three chips
+   come a frame late so that they stay together. The first frame has none. */
 static void sound_chips_end_frame_me(uint64_t time)
 {
 	const uint64_t fm_due = (time + FM_PERIOD - 1) / FM_PERIOD;
-	const uint64_t pcm_due = (time * S32_PCM_CLOCK + PCM_NUMERATOR - 1) / PCM_NUMERATOR;
 
 	for (int number = 0; number < 2; number++)
 	{
@@ -450,16 +437,24 @@ static void sound_chips_end_frame_me(uint64_t time)
 		s32_fm_me_advance(number, (uint32_t)host->samples, me_mode());
 	}
 	pcm_catch_up(time);
+	s32_pcm_me_advance((uint32_t)sound.pcm_samples);
 	for (int number = 0; number < 2; number++)
 	{
 		fm_host *host = &sound.fm[number];
 
-		take_from_me(host, host->me_pending, number);
+		sound.mix_upto[number] = (uint32_t)host->me_pending;
 		host->me_pending = fm_due;
 	}
-	(void)take(&sound.pcm_buffer, pcm_due, 0, 2);
-	hold_frame(2);
+	sound.mix_upto[2] = (uint32_t)sound.pcm_pending;
+	sound.pcm_pending = (time * S32_PCM_CLOCK + PCM_NUMERATOR - 1) / PCM_NUMERATOR;    /* (the frame's end, not how far the Z80 is) */
 	sound.frame_hash = 0;
+}
+
+void sound_chips_mix_ends(uint32_t upto[3])
+{
+	upto[0] = sound.mix_upto[0];
+	upto[1] = sound.mix_upto[1];
+	upto[2] = sound.mix_upto[2];
 }
 #endif
 
@@ -521,6 +516,9 @@ void sound_chips_attach(void)
 		s32_fm_init(&host->chip);
 	}
 	s32_pcm_reset(&sound.pcm, s32_board.pcm_ram);
+#ifdef S32_FM_ME
+	s32_fm_me_set_pcm(&sound.pcm);
+#endif
 	update_next_timer();
 #ifdef S32_FM_ME
 	s32_fm_me_start(&sound.fm[0].chip, &sound.fm[1].chip);    /* (a failure stops the game) */

@@ -17,6 +17,10 @@
 #include "game.h"
 #include "console.h"
 #include "s32/video.h"
+#ifdef __PSP__
+#include "s32/machine.h"
+#include "s32/side_fill.h"
+#endif
 
 #include <math.h>
 #include <string.h>
@@ -1469,7 +1473,7 @@ static bool run_shows(double ax, double ay, double dx, double dy, double high, i
    section from its start (stage_section_limits_x/_y, from camera_origin_x/_y, as load_camera_start_section
    puts the camera) straight to the next's; the last (the next section's end, stage_section_ends, is
    SECTIONS_END) has no limit: its direction (stage_section_directions_x/_y) on and on */
-static bool cell_ever_shown(int x, int y)
+static bool cell_ever_shown_compute(int x, int y)
 {
 	const uint32_t xs = stage_section_limits_x_ADDRESS + stage_section_limits_x[stage];
 	const uint32_t ys = stage_section_limits_y_ADDRESS + stage_section_limits_y[stage];
@@ -1491,6 +1495,30 @@ static bool cell_ever_shown(int x, int y)
 			return true;
 	}
 	return false;
+}
+
+/* cell_ever_shown depends only on the stage's section tables and camera origin, so it is remembered by cell
+   (the hot loop asked it ~30 times a cell with soft-float math) */
+typedef struct { int32_t x, y; uint8_t state; } shown_entry;    /* state 0 empty, 1 no, 2 yes */
+static shown_entry shown_cache[4096];
+static uint32_t shown_signature = 0xFFFFFFFFu;
+
+static bool cell_ever_shown(int x, int y)
+{
+	const uint32_t signature = (uint32_t)stage * 2654435761u ^ ((uint32_t)camera_origin_x << 16 | (uint16_t)camera_origin_y);
+	const uint32_t hash = (((uint32_t)x * 0x9E3779B1u) ^ ((uint32_t)y * 0x85EBCA6Bu)) >> 20;
+	shown_entry *entry = &shown_cache[hash & 4095u];
+	if (signature != shown_signature)
+	{
+		memset(shown_cache, 0, sizeof(shown_cache));
+		shown_signature = signature;
+	}
+	if (entry->state && entry->x == x && entry->y == y)
+		return entry->state == 2;
+	entry->x = x;
+	entry->y = y;
+	entry->state = cell_ever_shown_compute(x, y) ? 2 : 1;
+	return entry->state == 2;
 }
 
 /* A cell of the map's 2 x 2 blocks the game has in the pages (update_stage_tile_layers, from the camera:
@@ -1598,23 +1626,42 @@ static bool cells_alike(uint32_t one, uint32_t other)
 static void rank_repeats(const side_strips *strips, int row, int from, int step, int *ranked, int *scores)
 {
 	const map_layer *layer = strips->layer;
+	/* the cells the scores read, taken once: rows 9 above to 9 under, columns 0 to PERIOD_MOST + 7 toward the
+	   picture; -1 where not loaded (a pair with one never counts), else the word the frame shows */
+	enum { LINES = 19, COLUMNS = PERIOD_MOST + 8 };
+	int32_t word[LINES][COLUMNS];
+	uint8_t blank[LINES][COLUMNS];
 	int repeat, line, cell, index;
 
+	for (line = 0; line < LINES; line++)
+		for (cell = 0; cell < COLUMNS; cell++)
+		{
+			const int column = from - step * cell, y = row - 9 + line;
+
+			if (!cell_loaded(layer, column, y))
+			{
+				word[line][cell] = -1;
+				blank[line][cell] = 1;
+				continue;
+			}
+			word[line][cell] = shown_word(layer_cell(layer, column, y));
+			blank[line][cell] = (uint8_t)s32_video_cell_blank((uint16_t)word[line][cell]);
+		}
 	for (repeat = 0; repeat < REPEATS; repeat++)
 	{
-		scores[repeat] = 0;
-		for (line = row - 1; line <= row + 1; line++)
-			for (cell = 0; cell < PERIOD_MOST; cell++)
-			{
-				if (!cell_loaded(layer, from - step * cell, line)
-					|| !cell_loaded(layer, from - step * (cell + repeats[repeat][0]), line + repeats[repeat][1]))
-					continue;
-				const uint32_t here = layer_cell(layer, from - step * cell, line);
+		const int across = repeats[repeat][0], down = repeats[repeat][1];
+		int score = 0;
 
-				scores[repeat] += !cell_blank(here) && shown_word(here)
-					== shown_word(layer_cell(layer, from - step * (cell + repeats[repeat][0]), line + repeats[repeat][1]));
-			}
-		for (index = repeat; index > 0 && scores[ranked[index - 1]] < scores[repeat]; index--)
+		for (line = 8; line <= 10; line++)
+		{
+			const int32_t *here = word[line], *there = word[line + down] + across;
+			const uint8_t *here_blank = blank[line];
+
+			for (cell = 0; cell < PERIOD_MOST; cell++)
+				score += here[cell] >= 0 && there[cell] >= 0 && !here_blank[cell] && here[cell] == there[cell];
+		}
+		scores[repeat] = score;
+		for (index = repeat; index > 0 && scores[ranked[index - 1]] < score; index--)
 			ranked[index] = ranked[index - 1];
 		ranked[index] = repeat;
 	}
@@ -1846,6 +1893,73 @@ static void fill_sides(const map_layer *layer)
 		}
 }
 
+/* A layer's filled side cells depend on its geometry (by cell), the stage's tables and the layer's own pages:
+   kept from the frame before and replayed while none of them changed, instead of searched for again */
+typedef struct
+{
+	int32_t pages[4], bxc, bx_aligned, byc, by_aligned, dx, dy, left, top, stage_id, cox, coy, width;
+	uint32_t digest;
+} fill_key;
+typedef struct
+{
+	bool valid;
+	fill_key key;
+	int count;
+	uint32_t cells[FILLED_MOST];
+	uint16_t words[FILLED_MOST];
+} fill_cache;
+static fill_cache fill_caches[MAP_LAYERS];
+
+static void fill_sides_cached(int number, const map_layer *layer) __attribute__((unused));
+static void fill_sides_cached(int number, const map_layer *layer)
+{
+	fill_cache *cache = &fill_caches[number];
+	fill_key key;
+	uint32_t digest = 2166136261u;
+	const int start = filled_count;
+	int page, cell;
+
+	memset(&key, 0, sizeof(key));
+	for (page = 0; page < 4; page++)
+	{
+		key.pages[page] = layer->pages[page];
+		for (cell = 0; cell < PAGE_CELLS_X * PAGE_CELLS_Y; cell++)
+			digest = (digest ^ mem_read16(VIDEO_RAM + (uint32_t)layer->pages[page] * 0x400u + 2u * (uint32_t)cell)) * 16777619u;
+	}
+	key.bxc = layer->base_x >> 4;
+	key.bx_aligned = (layer->base_x & 15) == 0;
+	key.byc = layer->base_y >> 4;
+	key.by_aligned = (layer->base_y & 15) == 0;
+	key.dx = layer->map_x - layer->base_x;
+	key.dy = layer->map_y - layer->base_y;
+	key.left = loaded_left(layer);
+	key.top = loaded_top(layer);
+	key.stage_id = (int32_t)stage;
+	key.cox = (int32_t)camera_origin_x;
+	key.coy = (int32_t)camera_origin_y;
+	key.width = (int32_t)stage_block_map_width;
+	key.digest = digest;
+	if (cache->valid && memcmp(&cache->key, &key, sizeof(key)) == 0 && start + cache->count <= FILLED_MOST)
+	{
+		for (cell = 0; cell < cache->count; cell++)
+		{
+			own_words[cache->cells[cell]] = cache->words[cell];
+			own_marks[cache->cells[cell]] = 1u;
+			own_cells[filled_count++] = cache->cells[cell];
+		}
+		return;
+	}
+	fill_sides(layer);
+	cache->valid = filled_count - start <= FILLED_MOST;
+	cache->key = key;
+	cache->count = filled_count - start;
+	for (cell = 0; cache->valid && cell < cache->count; cell++)
+	{
+		cache->cells[cell] = own_cells[start + cell];
+		cache->words[cell] = own_words[own_cells[start + cell]];
+	}
+}
+
 /* Tilemap 'number' is on (registers 0x02 and 0x8E; 0x00 bits 12-13 for NBG2-3) */
 static bool tilemap_on(int number)
 {
@@ -1970,6 +2084,106 @@ static bool bitmap_shows_pages(void)
 	return false;
 }
 
+#ifdef __PSP__
+/* The wide picture's hidden side cells are found on the Media Engine (runtime/src/side_fill.c): this frame draws the
+   cells it found for the frame before, and the layers as they are now go to it for the next. */
+static void side_fill_apply(void)
+{
+	const s32_side_result *result = s32_side_fill_take();
+	int cell;
+
+	for (cell = 0; cell < result->count && filled_count < FILLED_MOST; cell++)
+	{
+		own_words[result->cells[cell]] = result->words[cell];
+		own_marks[result->cells[cell]] = 1u;
+		own_cells[filled_count++] = result->cells[cell];
+	}
+}
+
+static void side_fill_post(const map_layer layers[], const bool on[])
+{
+	static uint8_t blank_known[0x2000], blank_value[0x2000];
+	static int32_t blank_bank = -1;
+	s32_side_job *job = s32_side_fill_begin();
+	const int32_t bank = (int32_t)((s32_board.tilebank_external & 1) << 1 | ((video_register_word(0x00u) >> 10) & 1));
+	const uint32_t xs = stage_section_limits_x_ADDRESS + stage_section_limits_x[stage];
+	const uint32_t ys = stage_section_limits_y_ADDRESS + stage_section_limits_y[stage];
+	const uint32_t ends = stage_section_ends_ADDRESS + stage_section_ends[stage];
+	int number, page, section, cell;
+
+	if (job == NULL)
+		return;
+	if (bank != blank_bank)    /* (which tiles draw nothing depends on the tile bank) */
+	{
+		memset(blank_known, 0, sizeof(blank_known));
+		blank_bank = bank;
+	}
+	job->layer_count = 0;
+	job->page_count = 0;
+	job->map_width = (int32_t)stage_block_map_width;
+	memset(job->slot, -1, sizeof(job->slot));
+	memset(job->blank_bits, 0, sizeof(job->blank_bits));
+	for (number = 0; number < MAP_LAYERS; number++)
+	{
+		s32_side_layer *target;
+
+		if (!on[number])
+			continue;
+		target = &job->layers[job->layer_count++];
+		target->number = number;
+		target->base_x = layers[number].base_x;
+		target->base_y = layers[number].base_y;
+		target->map_x = layers[number].map_x;
+		target->map_y = layers[number].map_y;
+		for (page = 0; page < 4; page++)
+		{
+			const int video_page = layers[number].pages[page] & 0x7F;
+
+			target->pages[page] = video_page;
+			if (job->slot[video_page] >= 0)
+				continue;
+			job->slot[video_page] = (int8_t)job->page_count;
+			memcpy(job->pages[job->page_count], &s32_board.video_ram[video_page * 0x400], 0x400);
+			for (cell = 0; cell < 512; cell++)
+			{
+				const uint16_t word = job->pages[job->page_count][cell];
+				const uint32_t tile = word & 0x1FFFu;
+
+				if (!blank_known[tile])
+				{
+					blank_known[tile] = 1;
+					blank_value[tile] = s32_video_cell_blank(word) ? 1 : 0;
+				}
+				if (blank_value[tile])
+					job->blank_bits[tile >> 5] |= 1u << (tile & 31u);
+			}
+			job->page_count++;
+		}
+	}
+	job->last_section = -1;
+	job->last_dx = job->last_dy = 0;
+	for (section = 0; section < 64; section++)
+	{
+		job->point_x[section] = (uint16_t)(ROM16(xs + 2u * section) + camera_origin_x);
+		job->point_y[section] = (uint16_t)(ROM16(ys + 2u * section) + camera_origin_y);
+		if (ROM16(ends + 2u * section + 2u) == SECTIONS_END)
+		{
+			job->last_section = section;
+			job->last_dx = (int16_t)ROM16(stage_section_directions_x_ADDRESS + stage_section_directions_x[stage] + 2u * section);
+			job->last_dy = (int16_t)ROM16(stage_section_directions_y_ADDRESS + stage_section_directions_y[stage] + 2u * section);
+			break;
+		}
+	}
+	if (job->last_section < 0)
+	{
+		job->point_x[64] = (uint16_t)(ROM16(xs + 128u) + camera_origin_x);
+		job->point_y[64] = (uint16_t)(ROM16(ys + 128u) + camera_origin_y);
+	}
+	job->point_count = job->last_section >= 0 ? job->last_section + 1 : 65;
+	s32_side_fill_commit();
+}
+#endif
+
 /* The frame, with each side's cells of the map the board's camera never shows going on as the cells beside
    them: the stages are drawn as far as it looks, past it they end, or keep a piece of somewhere else. The
    video draws them in place of video RAM's (s32_video_set_cells), which nothing writes: the bitmap, the
@@ -1986,9 +2200,17 @@ void console_draw_frame(void)
 	filled_count = 0;
 	for (number = 0; number < MAP_LAYERS && stage_map_shown(); number++)
 		on[number] = map_layer_of(number, &layers[number], on[1] ? &layers[1] : on[0] ? &layers[0] : NULL);
+#ifdef __PSP__
+	if (console_window_settings.wide)
+	{
+		side_fill_apply();
+		side_fill_post(layers, on);
+	}
+#else
 	for (number = 0; number < MAP_LAYERS; number++)
 		if (on[number])
-			fill_sides(&layers[number]);
+			fill_sides_cached(number, &layers[number]);
+#endif
 	hide_bitmap = stage_drawn() && bitmap_shows_pages();
 	if (hide_bitmap)
 		mem_write16(VIDEO_REGISTERS + 0x02u, (uint16_t)(layers_off | BITMAP_OFF));

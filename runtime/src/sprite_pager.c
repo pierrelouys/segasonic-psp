@@ -16,6 +16,8 @@
 #include <string.h>
 #ifdef __PSP__
 #include <psputils.h>
+#include <pspiofilemgr.h>
+#include <pspkernel.h>
 #endif
 
 #define PSP_TILE_COUNT 16384u
@@ -70,6 +72,19 @@ static uint16_t atlas_width, atlas_height;
 static atlas_entry atlas_cache[PSP_ATLAS_CACHE];
 static uint8_t *atlas_swizzled;
 static unsigned atlas_hand;
+
+/* Reading ahead. A page's read from the memory stick is the bulk of a page load, and the game's pages come in the same
+   order each time, so the page that followed each one the last time is read ahead, asynchronously, into atlas_swizzled
+   (the staging buffer, which the loads no longer use: they read straight into their slot). A load that finds its page
+   there waits only for what is left of the read, and copies it. */
+#ifdef __PSP__
+static SceUID ahead_fd = -1;
+#endif
+static int32_t ahead_page = -1;             /* the page held (or being read) in atlas_swizzled, or -1 */
+static bool ahead_pending;                  /* its read has not been waited for */
+static int16_t *page_next;                  /* by page: the page loaded after it last time, or -1 */
+static int32_t last_loaded = -1;
+static char sprites_path[1024];
 static uint64_t loads, evictions;
 static const uint8_t tile_order[8] = { 0, 2, 1, 3, 4, 6, 5, 7 };
 static uint8_t *tile_atlas;                 /* the tile pages as the GE reads them (kept for the GE tile layers) */
@@ -189,48 +204,49 @@ static bool load_tiles(const char *directory)
 /* The pages are swizzled, in main memory (s32_sprite_atlas_set_pool): the PSP reads swizzled textures from main memory
    fast, and VRAM is too small to hold them. A page is cached in one of two forms: with the sprite chip's end codes
    applied, or as stored for the sprites that draw 'opaque'. */
-#define S32_GE_SPRITE_SLOTS_MAX 32u
-#define S32_GE_SPRITE_SLOTS_MIN 4u
+/* The pool is cut into pairs of halves: a PSM_T4 page takes one half, a PSM_T8 page both halves of a pair. */
+#define S32_GE_SPRITE_HALVES_MAX 64u
+#define S32_GE_SPRITE_PAIRS_MIN 2u
 
 static uint8_t *ge_pool;
 static size_t ge_pool_bytes;
-static uint8_t *ge_slot_data[S32_GE_SPRITE_SLOTS_MAX];
-static int32_t ge_slot_page[S32_GE_SPRITE_SLOTS_MAX];   /* page * 2 + opaque, or -1 */
-static uint32_t ge_slot_stamp[S32_GE_SPRITE_SLOTS_MAX];
-static unsigned ge_slot_count;
-static size_t ge_slot_bytes;
-static int16_t *ge_page_slot;       /* by page * 2 + opaque: the slot holding it, or -1 */
+static unsigned ge_half_count;
+static size_t ge_half_bytes;
+static int32_t ge_half_key[S32_GE_SPRITE_HALVES_MAX];      /* page * 2 + opaque held by the half, or -1 */
+static uint32_t ge_half_stamp[S32_GE_SPRITE_HALVES_MAX];
+static int16_t *ge_page_slot;       /* by page * 2 + opaque: the first half holding it, or -1 */
 
 static void release_ge_atlas(void)
 {
 	free(ge_page_slot);
 	ge_page_slot = NULL;
-	ge_slot_count = 0;
+	ge_half_count = 0;
 }
 
 static void init_ge_atlas(void)
 {
-	unsigned slots;
+	size_t pair_bytes;
+	unsigned pairs;
 	release_ge_atlas();
 	if (!ge_pool || !atlas_page_count || atlas_page_count > 32767u || !sprite_frame_count)
 		return;
-	ge_slot_bytes = (((size_t)atlas_width * atlas_height) + 63u) & ~(size_t)63u;
-	slots = (unsigned)(ge_pool_bytes / ge_slot_bytes);
-	if (slots > S32_GE_SPRITE_SLOTS_MAX) slots = S32_GE_SPRITE_SLOTS_MAX;
-	if (slots < S32_GE_SPRITE_SLOTS_MIN)
+	pair_bytes = (((size_t)atlas_width * atlas_height) + 127u) & ~(size_t)127u;
+	pairs = (unsigned)(ge_pool_bytes / pair_bytes);
+	if (pairs > S32_GE_SPRITE_HALVES_MAX / 2u) pairs = S32_GE_SPRITE_HALVES_MAX / 2u;
+	if (pairs < S32_GE_SPRITE_PAIRS_MIN)
 		return;
 	ge_page_slot = (int16_t *)malloc(sizeof(int16_t) * 2u * atlas_page_count);
 	if (!ge_page_slot)
 		return;
 	for (uint32_t i = 0; i < 2u * atlas_page_count; i++)
 		ge_page_slot[i] = -1;
-	for (unsigned i = 0; i < slots; i++)
+	ge_half_bytes = pair_bytes / 2u;
+	for (unsigned i = 0; i < pairs * 2u; i++)
 	{
-		ge_slot_data[i] = ge_pool + (size_t)i * ge_slot_bytes;
-		ge_slot_page[i] = -1;
-		ge_slot_stamp[i] = 0;
+		ge_half_key[i] = -1;
+		ge_half_stamp[i] = 0;
 	}
-	ge_slot_count = slots;
+	ge_half_count = pairs * 2u;
 }
 
 void s32_sprite_atlas_set_pool(void *memory, size_t bytes)
@@ -292,29 +308,109 @@ static void ge_mask_frame(uint8_t *data, const sprite_frame *frame)
 	}
 }
 
-static bool ge_load_page(unsigned slot, uint32_t key)
+/* The read ahead, finished: 1 when atlas_swizzled holds the page whole */
+static bool ahead_finish(size_t size)
+{
+#ifdef __PSP__
+	if (ahead_pending)
+	{
+		SceInt64 result = -1;
+
+		sceIoWaitAsync(ahead_fd, &result);
+		ahead_pending = false;
+		if (result != (SceInt64)size)
+		{
+			ahead_page = -1;
+			return false;
+		}
+		/* the DMA wrote memory behind the cache */
+		sceKernelDcacheWritebackInvalidateRange(atlas_swizzled, (unsigned int)size);
+	}
+	return true;
+#else
+	(void)size;
+	return false;
+#endif
+}
+
+static void ahead_drain(void)
+{
+#ifdef __PSP__
+	if (ahead_pending)
+	{
+		SceInt64 result;
+
+		sceIoWaitAsync(ahead_fd, &result);
+		ahead_pending = false;
+	}
+#endif
+	ahead_page = -1;
+}
+
+/* Start reading a page into the staging buffer, unless it is there, resident, or a read is in flight */
+static void ahead_start(int32_t page)
+{
+#ifdef __PSP__
+	const atlas_page_info *info;
+
+	if (ahead_fd < 0 || ahead_pending || page < 0 || (uint32_t)page >= atlas_page_count || page == ahead_page
+		|| !ge_page_slot || ge_page_slot[page * 2] >= 0 || ge_page_slot[page * 2 + 1] >= 0)
+		return;
+	info = &atlas_pages[page];
+	if (!atlas_swizzled || info->size > (uint32_t)atlas_width * atlas_height)
+		return;
+	/* no dirty line of the buffer may be written back over what the read brings */
+	sceKernelDcacheWritebackInvalidateRange(atlas_swizzled, (unsigned int)info->size);
+	if (sceIoLseek(ahead_fd, (SceOff)info->offset, PSP_SEEK_SET) < 0
+		|| sceIoReadAsync(ahead_fd, atlas_swizzled, info->size) < 0)
+		return;
+	ahead_page = page;
+	ahead_pending = true;
+#else
+	(void)page;
+#endif
+}
+
+static bool ge_load_page(unsigned half, uint32_t key)
 {
 	const uint16_t page = (uint16_t)(key >> 1);
 	const atlas_page_info *info = &atlas_pages[page];
-	uint8_t *data = ge_slot_data[slot];
+	uint8_t *data = ge_pool + (size_t)half * ge_half_bytes;
 
-	if (!atlas_swizzled || info->size > ge_slot_bytes || fseek(sprites_file, (long)info->offset, SEEK_SET) != 0
-		|| fread(atlas_swizzled, 1, info->size, sprites_file) != info->size)
+	if (info->size > (info->bits == 8 ? 2u : 1u) * ge_half_bytes)
+		return false;
+	if (ahead_page == (int32_t)page)
+	{
+		if (!ahead_finish(info->size))
+			return false;
+		memcpy(data, atlas_swizzled, info->size);
+		ahead_page = -1;
+	}
+	else if (fseek(sprites_file, (long)info->offset, SEEK_SET) != 0
+		|| fread(data, 1, info->size, sprites_file) != info->size)    /* straight into the slot: no staging copy */
 		return false;
 	if (!(key & 1u))
 		for (size_t i = 0; i < sprite_frame_count; i++)
 			if (sprite_frames[i].page == page)
-				ge_mask_frame(atlas_swizzled, &sprite_frames[i]);
-	memcpy(data, atlas_swizzled, info->size);
+				ge_mask_frame(data, &sprite_frames[i]);
 #ifdef __PSP__
 	sceKernelDcacheWritebackRange(data, (unsigned int)info->size);
 #endif
+	loads++;
+	if (page_next)
+	{
+		if (last_loaded >= 0 && last_loaded != (int32_t)page)
+			page_next[last_loaded] = (int16_t)page;
+		if (page_next[page] >= 0)
+			ahead_start(page_next[page]);
+	}
+	last_loaded = (int32_t)page;
 	return true;
 }
 
 bool s32_sprite_atlas_available(void)
 {
-	return ge_slot_count != 0 && sprites_file != NULL;
+	return ge_half_count != 0 && sprites_file != NULL;
 }
 
 void s32_sprite_atlas_size(unsigned *width, unsigned *height)
@@ -329,7 +425,7 @@ bool s32_sprite_atlas_find(uint32_t word, unsigned width_pixels, unsigned height
 	const sprite_frame *frame;
 	unsigned per_row, row0;
 
-	if (!ge_slot_count)
+	if (!ge_half_count)
 		return false;
 	while (low < high)    /* the last frame that starts at or before 'word' */
 	{
@@ -362,52 +458,91 @@ bool s32_sprite_atlas_find(uint32_t word, unsigned width_pixels, unsigned height
 bool s32_sprite_atlas_pin(uint16_t page, bool opaque, uint32_t serial)
 {
 	const uint32_t key = (uint32_t)page * 2u + (opaque ? 1u : 0u);
+	const unsigned units = (page < atlas_page_count && atlas_pages[page].bits == 8) ? 2u : 1u;
 	int best = -1;
+	uint32_t best_score = 0;
 	bool ok;
 
-	if (!ge_slot_count || page >= atlas_page_count)
+	if (!ge_half_count || page >= atlas_page_count)
 		return false;
 	if (ge_page_slot[key] >= 0)
 	{
-		ge_slot_stamp[ge_page_slot[key]] = serial;
+		for (unsigned k = 0; k < units; k++)
+			ge_half_stamp[ge_page_slot[key] + k] = serial;
 		return true;
 	}
-	for (unsigned i = 0; i < ge_slot_count; i++)
+	/* a half is free, or held by a page no list in flight uses; the oldest wins */
+	for (unsigned h = 0; h < ge_half_count; h += units)
 	{
-		if (ge_slot_page[i] < 0)
+		uint32_t score = 0;
+		bool usable = true;
+
+		for (unsigned k = 0; k < units && usable; k++)
 		{
-			best = (int)i;
-			break;
+			const unsigned at = h + k;
+			if (ge_half_key[at] < 0)
+				continue;
+			if (ge_half_stamp[at] + 1u >= serial)
+				usable = false;
+			else if (ge_half_stamp[at] + 1u > score)
+				score = ge_half_stamp[at] + 1u;
 		}
-		if (ge_slot_stamp[i] + 1u < serial && (best < 0 || ge_slot_stamp[i] < ge_slot_stamp[best]))
-			best = (int)i;
+		if (usable && (best < 0 || score < best_score))
+		{
+			best = (int)h;
+			best_score = score;
+			if (score == 0)
+				break;
+		}
 	}
 	if (best < 0)
 		return false;
-	if (ge_slot_page[best] >= 0)
-		ge_page_slot[ge_slot_page[best]] = -1;
-	ge_slot_page[best] = -1;
+	for (unsigned k = 0; k < units; k++)
+	{
+		const int old = ge_half_key[best + k];
+		if (old >= 0)
+		{
+			evictions++;
+			/* a PSM_T8 page held both halves of its pair */
+			const unsigned first = (unsigned)ge_page_slot[old];
+			const unsigned old_units = atlas_pages[old >> 1].bits == 8 ? 2u : 1u;
+			for (unsigned j = 0; j < old_units; j++)
+				ge_half_key[first + j] = -1;
+			ge_page_slot[old] = -1;
+		}
+	}
 	s32_video_profile_mark(S32_VIDEO_PROFILE_SPRITE_PAGE_LOAD, true);
 	ok = ge_load_page((unsigned)best, key);
 	s32_video_profile_mark(S32_VIDEO_PROFILE_SPRITE_PAGE_LOAD, false);
 	if (!ok)
 		return false;
-	ge_slot_page[best] = (int32_t)key;
+	for (unsigned k = 0; k < units; k++)
+	{
+		ge_half_key[best + k] = (int32_t)key;
+		ge_half_stamp[best + k] = serial;
+	}
 	ge_page_slot[key] = (int16_t)best;
-	ge_slot_stamp[best] = serial;
 	return true;
 }
 
 const uint8_t *s32_sprite_atlas_data(uint16_t page, bool opaque)
 {
 	const uint32_t key = (uint32_t)page * 2u + (opaque ? 1u : 0u);
-	if (!ge_slot_count || page >= atlas_page_count || ge_page_slot[key] < 0)
+	if (!ge_half_count || page >= atlas_page_count || ge_page_slot[key] < 0)
 		return NULL;
-	return ge_slot_data[ge_page_slot[key]];
+	return ge_pool + (size_t)ge_page_slot[key] * ge_half_bytes;
 }
 
 static void release_sprite_bundle(void)
 {
+	ahead_drain();
+#ifdef __PSP__
+	if (ahead_fd >= 0)
+		sceIoClose(ahead_fd);
+	ahead_fd = -1;
+#endif
+	free(page_next); page_next = NULL;
+	last_loaded = -1;
 	release_ge_atlas();
 	free(sprite_frames); sprite_frames = NULL; sprite_frame_count = 0;
 	free(atlas_pages); atlas_pages = NULL; atlas_page_count = 0;
@@ -431,6 +566,8 @@ static bool open_sprite_bundle(const char *directory, FILE **file_out)
 	uint32_t previous_end = 0;
 	FILE *input = open_asset(directory, "sprites.bin");
 	if (!input) return false;
+	snprintf(sprites_path, sizeof(sprites_path), "%s%ssprites.bin", directory,
+		strlen(directory) && directory[strlen(directory) - 1] == '/' ? "" : "/");
 	release_sprite_bundle();
 	if (fseek(input, 0, SEEK_END) != 0 || (file_length = ftell(input)) < (long)sizeof(header)
 		|| fseek(input, 0, SEEK_SET) != 0 || fread(header, 1, sizeof(header), input) != sizeof(header)
@@ -490,13 +627,19 @@ static bool open_sprite_bundle(const char *directory, FILE **file_out)
 	atlas_swizzled = (uint8_t *)malloc((size_t)atlas_width * atlas_height);
 	for (unsigned i = 0; i < PSP_ATLAS_CACHE; i++)
 	{
-		atlas_cache[i].linear = (uint8_t *)malloc((size_t)atlas_width * atlas_height);
+		atlas_cache[i].linear = NULL;   /* allocated when a chip word is first read through it: the GE path never does */
 		atlas_cache[i].page = -1;
-		if (!atlas_cache[i].linear)
-			goto fail;
 	}
 	if (!atlas_swizzled)
 		goto fail;
+	page_next = (int16_t *)malloc(sizeof(int16_t) * pages);
+	if (!page_next)
+		goto fail;
+	for (uint32_t i = 0; i < pages; i++)
+		page_next[i] = -1;
+#ifdef __PSP__
+	ahead_fd = sceIoOpen(sprites_path, PSP_O_RDONLY, 0777);    /* its own descriptor: the reads ahead do not share a position with the loads */
+#endif
 	free(table);
 	atlas_page_count = pages;
 	sprite_frame_count = frames;
@@ -520,6 +663,11 @@ static const uint8_t *atlas_lookup(uint16_t page)
 			return atlas_cache[i].linear;
 	entry = &atlas_cache[atlas_hand];
 	entry->page = -1;
+	if (!entry->linear)
+		entry->linear = (uint8_t *)malloc((size_t)atlas_width * atlas_height);
+	if (!entry->linear)
+		return NULL;
+	ahead_drain();    /* the staging buffer is this read's now */
 	if (fseek(sprites_file, (long)info->offset, SEEK_SET) != 0
 		|| fread(atlas_swizzled, 1, info->size, sprites_file) != info->size)
 		return NULL;
@@ -575,7 +723,11 @@ const uint8_t *s32_sprite_page_load(uint32_t block)
 {
 	uint8_t *destination;
 	uint32_t page_start;
-	if (block >= S32_PAGER_SPRITE_BLOCKS || !cache || !sprite_frames)
+	if (block >= S32_PAGER_SPRITE_BLOCKS || !slot_block || !sprite_frames)
+		return blank_page;
+	if (!cache)    /* the chip-word block cache is only needed once something reads sprite words from it */
+		cache = (uint8_t *)malloc((size_t)slot_count * S32_PAGER_BLOCK);
+	if (!cache)
 		return blank_page;
 	if (slot_block[hand] >= 0)
 	{
@@ -620,11 +772,11 @@ pager_result s32_pager_open(const char *directory, unsigned slots)
 	free(cache); free(slot_block);
 	slot_count = slots ? slots : S32_PAGER_SLOTS;
 	if (!slot_count) slot_count = 1;
-	cache = (uint8_t *)malloc((size_t)slot_count * S32_PAGER_BLOCK);
+	cache = NULL;
 	slot_block = (int32_t *)malloc(sizeof(int32_t) * slot_count);
-	if (!cache || !slot_block)
+	if (!slot_block)
 	{
-		free(cache); free(slot_block); cache = NULL; slot_block = NULL;
+		free(slot_block); slot_block = NULL;
 		fclose(sprites_file); sprites_file = NULL;
 		return PAGER_DAMAGED;
 	}

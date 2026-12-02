@@ -85,13 +85,13 @@ set_target_properties(sonic_me_core_lib PROPERTIES IMPORTED_LOCATION ${SONIC_ME_
 add_dependencies(sonic_me_core sonic_me_core_build)
 add_dependencies(sonic_me_core_lib sonic_me_core_build)
 
-target_sources(s32runtime PRIVATE ${CMAKE_SOURCE_DIR}/runtime/src/fm_me.c)
+target_sources(s32runtime PRIVATE ${CMAKE_SOURCE_DIR}/runtime/src/fm_me.c ${CMAKE_SOURCE_DIR}/runtime/src/side_fill.c)
 target_compile_definitions(s32runtime PUBLIC S32_FM_ME)
 target_include_directories(s32runtime PRIVATE ${CMAKE_SOURCE_DIR}/third_party)
 # fm_me.c and the ME headers use the plain `asm` keyword
 set_target_properties(s32runtime PROPERTIES C_EXTENSIONS ON)
 # what the ME runs: no $gp, and no memcpy/memset the compiler adds of its own
-set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/src/fm_me.c ${CMAKE_SOURCE_DIR}/runtime/src/ym3438.c
+set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/src/fm_me.c ${CMAKE_SOURCE_DIR}/runtime/src/ym3438.c ${CMAKE_SOURCE_DIR}/runtime/src/rf5c68.c ${CMAKE_SOURCE_DIR}/runtime/src/side_fill.c
 	PROPERTIES COMPILE_OPTIONS "-G0;-fno-tree-loop-distribute-patterns")
 add_dependencies(s32runtime sonic_me_core_build)
 # (me-core before me-core-lib: the first calls the second)

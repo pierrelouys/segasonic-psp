@@ -19,7 +19,7 @@
 
 #define NO_KEY     SDL_SCANCODE_UNKNOWN
 #define NO_BUTTON  SDL_CONTROLLER_BUTTON_INVALID
-#define STICK_DEAD 16000    /* how far the left stick goes before it counts as a direction */
+#define STICK_DEAD 22000    /* how far the left stick goes before it counts as a direction */
 #define LINE_SIZE  256
 
 /* The actions' names in controls.ini */

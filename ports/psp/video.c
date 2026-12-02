@@ -17,9 +17,28 @@
 #include <stdint.h>
 #include <string.h>
 
-#define PSP_GU_LIST_WORDS (32u * 1024u)    /* room for the tile layers' quads (20 bytes a cell) */
+#define PSP_GU_LIST_WORDS (128u * 1024u)    /* tile layers' quads (20 bytes a cell), sprite batches, their CLUTs */
+#define PSP_GU_LIST_RESERVE (16u * 1024u)  /* kept for the frame's last pass (output quad, HUD, FINISH) */
 
 static unsigned int gu_list[PSP_GU_LIST_WORDS] __attribute__((aligned(16)));
+static const char *failure_stage = "";
+
+const char *s32_psp_video_failure(void)
+{
+    return failure_stage;
+}
+
+/* sceGuGetMemory moves the GE's stall address past the block it hands out and never fails, so a list that runs
+   past its buffer would be executed as garbage. Check first; a frame that does not fit is reported, not run. */
+static void *gu_alloc(unsigned bytes)
+{
+    if ((unsigned)sceGuCheckList() + bytes + 8u + PSP_GU_LIST_RESERVE > PSP_GU_LIST_WORDS * 4u)
+    {
+        failure_stage = "display list full";
+        return NULL;
+    }
+    return sceGuGetMemory((int)bytes);
+}
 static void *frame_buffers[3];
 static void *front_buffer_offset;
 static void *draw_buffer_offset;
@@ -399,15 +418,33 @@ static void draw_fps_overlay(void)
 
 static bool set_composition_geometry(int source_width, int picture_width);
 
+bool s32_psp_video_cancel_composition(void);
+
 bool s32_psp_video_begin_composition(int source_width, int picture_width)
 {
-    if (!initialized || composition_active || !composition_target_offset ||
-        !set_composition_geometry(source_width, picture_width))
+    /* A composition a failed frame left open is closed here, so one bad frame cannot fail every later one. */
+    if (initialized && composition_active)
+        (void)s32_psp_video_cancel_composition();
+    if (!initialized || !composition_target_offset)
+    {
+        failure_stage = "video not initialized";
         return false;
+    }
+    if (!set_composition_geometry(source_width, picture_width))
+    {
+        failure_stage = "composition geometry";
+        return false;
+    }
     if (!s32_psp_video_complete_pending())
+    {
+        failure_stage = "previous frame's list";
         return false;
+    }
     if (sceGuStart(GU_DIRECT, gu_list) < 0)
+    {
+        failure_stage = "list start";
         return false;
+    }
     composition_width = source_width;
     sceGuDrawBufferList(GU_PSM_5650, composition_target_offset, 512);
     bound_abgr1555_pixels = NULL;
@@ -434,7 +471,10 @@ bool s32_psp_video_draw_abgr1555(const uint16_t *pixels,
         storage_width < width || storage_height < height ||
         sx < 0 || sy < 0 || sw <= 0 || sh <= 0 ||
         sx + sw > width || sy + sh > height || dw <= 0 || dh <= 0)
+    {
+        failure_stage = "layer quad";
         return false;
+    }
     /* Unscaled copies are split into strips whose edges fall on multiples of
        PSP_COMPOSITION_STRIP_WIDTH in source space; scaled copies stay one quad. */
     strip_count = 1;
@@ -443,7 +483,7 @@ bool s32_psp_video_draw_abgr1555(const uint16_t *pixels,
             sx / PSP_COMPOSITION_STRIP_WIDTH + 1);
     /* Each submission gets immutable vertices from the current GU display-list
        arena. Stack vertices would be overwritten before the GE consumed the list. */
-    vertices = (s32_psp_textured_vertex *)sceGuGetMemory(
+    vertices = (s32_psp_textured_vertex *)gu_alloc(
         sizeof(*vertices) * 2u * strip_count);
     if (!vertices) return false;
     /* Consecutive sprite groups can share a pair atlas. Avoid re-emitting texture
@@ -520,9 +560,12 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
     } tile_vertex;
     const s32_video_gu_tile_layer *layer = (const s32_video_gu_tile_layer *)description;
     int run = 0;
+    int clip = 0;
+    const int clip_passes = layer ? (layer->clip_count > 0 ? layer->clip_count : 1) : 0;
 
     if (!composition_active || !layer || !layer->lut || !layer->atlas || !layer->runs ||
-        layer->run_count < 0 || layer->run_count > S32_VIDEO_GU_TILE_MAX)
+        layer->run_count < 0 || layer->run_count > S32_VIDEO_GU_TILE_MAX ||
+        layer->clip_count < 0 || layer->clip_count > S32_VIDEO_GU_CLIP_MAX)
         return false;
     if (layer->run_count == 0)
         return true;
@@ -532,10 +575,16 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuColor(GU_RGBA(255, 255, 255, alpha > 255u ? 255u : alpha));
+    for (clip = 0; clip < clip_passes; clip++)
+    {
+    /* a clipped layer is drawn once inside each of its window rectangles */
+    if (layer->clip_count > 0)
+        sceGuScissor(layer->clip[clip].x0, layer->clip[clip].y0, layer->clip[clip].x1, layer->clip[clip].y1);
+    run = 0;
     while (run < layer->run_count)
     {
         /* the runs of the next (up to) 16 colors share one palette */
-        uint8_t *raw = (uint8_t *)sceGuGetMemory(256u * sizeof(uint16_t) + 16u);
+        uint8_t *raw = (uint8_t *)gu_alloc(256u * sizeof(uint16_t) + 16u);
         uint16_t *clut;
         uint8_t slots[S32_VIDEO_GU_TILE_MAX];
         int colors = 0;
@@ -571,7 +620,7 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
 
             if (item->page >= 16 || item->count == 0 || (unsigned)item->first + item->count > S32_VIDEO_GU_TILE_MAX)
                 return false;
-            vertices = (tile_vertex *)sceGuGetMemory(sizeof(tile_vertex) * 2u * item->count);
+            vertices = (tile_vertex *)gu_alloc(sizeof(tile_vertex) * 2u * item->count);
             if (!vertices)
                 return false;
             for (unsigned k = 0; k < item->count; k++)
@@ -585,8 +634,8 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
                 vertices[2 * k].z = 0;
                 vertices[2 * k + 1].u = tile->u1;
                 vertices[2 * k + 1].v = tile->v1;
-                vertices[2 * k + 1].x = (int16_t)(tile->x + 16);
-                vertices[2 * k + 1].y = (int16_t)(tile->y + 16);
+                vertices[2 * k + 1].x = (int16_t)(tile->x + tile->w);
+                vertices[2 * k + 1].y = (int16_t)(tile->y + tile->h);
                 vertices[2 * k + 1].z = 0;
             }
             sceGuClutMode(GU_PSM_5551, 0, 0x0f, slots[i - run]);
@@ -596,6 +645,9 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
         }
         run = end;
     }
+    }
+    if (layer->clip_count > 0)
+        sceGuScissor(0, 0, composition_width, 224);
     return true;
 }
 
@@ -628,10 +680,13 @@ bool s32_psp_video_render_sprite_buffer(const void *description)
         return true;
     s32_sprite_atlas_size(&atlas_width, &atlas_height);
     if (!atlas_width || !atlas_height)
+    {
+        failure_stage = "sprite atlas size";
         return false;
+    }
     while (texture_width < atlas_width) texture_width <<= 1;
     while (texture_height < atlas_height) texture_height <<= 1;
-    vertices = (sprite_buffer_vertex *)sceGuGetMemory(sizeof(sprite_buffer_vertex) * 2u * (unsigned)set->count);
+    vertices = (sprite_buffer_vertex *)gu_alloc(sizeof(sprite_buffer_vertex) * 2u * (unsigned)set->count);
     if (!vertices)
         return false;
     for (i = 0; i < set->count; i++)
@@ -700,14 +755,14 @@ bool s32_psp_video_render_sprite_buffer(const void *description)
                 last_clut->opaque != first->opaque || last_clut->group != first->group ||
                 (last_clut->page == S32_VIDEO_GU_RAM_PAGE) != ram)
             {
-                uint8_t *raw = (uint8_t *)sceGuGetMemory(entries * sizeof(uint32_t) + 16u);
+                uint8_t *raw = (uint8_t *)gu_alloc(entries * sizeof(uint32_t) + 16u);
                 uint32_t *clut;
                 const unsigned pen_count = first->bits8 ? 256u : 16u;
                 const uint16_t *table = first->table != 0xffffu ? set->tables[first->table] : NULL;
                 const uint16_t *lut = set->luts[first->group & 15u];
 
                 if (!raw)
-                    break;
+                    return false;
                 clut = (uint32_t *)(((uintptr_t)raw + 15u) & ~(uintptr_t)15u);
                 for (unsigned pen = 0; pen < entries; pen++)
                 {
@@ -785,8 +840,11 @@ bool s32_psp_video_draw_sprites(const void *description, unsigned alpha)
 
     (void)alpha;
     if (!composition_active || !sprite_buffer_offset || !pass || pass->w <= 0 || pass->h <= 0)
+    {
+        failure_stage = "sprite pass";
         return false;
-    vertices = (sprite_buffer_vertex *)sceGuGetMemory(sizeof(sprite_buffer_vertex) * 2u);
+    }
+    vertices = (sprite_buffer_vertex *)gu_alloc(sizeof(sprite_buffer_vertex) * 2u);
     if (!vertices)
         return false;
     vertices[0].u = (uint16_t)pass->x;
@@ -833,8 +891,10 @@ bool s32_psp_video_draw_sprites(const void *description, unsigned alpha)
 
 static bool set_composition_geometry(int source_width, int picture_width)
 {
+    /* A frame narrower than the wanted picture (a 320-wide scene in wide mode) is shown at its own width. */
+    if (picture_width > source_width)
+        picture_width = source_width;
     if (source_width <= 0 || source_width > 416 || picture_width <= 0 ||
-        picture_width > source_width ||
         !s32_psp_calculate_fit_rect(picture_width, 224, picture_width,
             S32_PSP_SCREEN_WIDTH, S32_PSP_SCREEN_HEIGHT, &composition_fit))
         return false;
@@ -1052,6 +1112,7 @@ bool s32_psp_video_end_composition(void) { return false; }
 bool s32_psp_video_present_cached_composition(int source_width, int picture_width)
 { (void)source_width; (void)picture_width; return false; }
 bool s32_psp_video_cancel_composition(void) { return false; }
+const char *s32_psp_video_failure(void) { return ""; }
 bool s32_psp_video_gpu_pending(void) { return false; }
 bool s32_psp_video_complete_pending(void) { return true; }
 void s32_psp_video_set_fps(unsigned fps) { (void)fps; }

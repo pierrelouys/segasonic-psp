@@ -21,6 +21,7 @@
 #define S32_FM_ME_H
 
 #include "s32/ym3438.h"
+#include "s32/rf5c68.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -49,6 +50,39 @@ void s32_fm_me_wait(int chip, uint32_t upto);
 /* 'count' samples (left and right: two values each) from number 'first' on, which s32_fm_me_wait has said are
    there; they are then the ME's to write over */
 void s32_fm_me_read(int chip, uint32_t first, uint32_t count, int32_t *out);
+
+/* The RF5C68 is made on the ME too, as a third ring beside the two YM3438's (chip number 2). Call before
+   s32_fm_me_start: the ME's copy of the chip and its wave memory are made from 'source' (the CPU's chip stays a
+   register file and wave memory for the Z80's reads). */
+void s32_fm_me_set_pcm(const s32_pcm *source);
+
+/* What the PCM chip does next, after the ME has made its samples up to number 'due'. Wave memory writes are
+   gathered into runs (same 'due', next addresses) and posted before any other PCM event. */
+void s32_pcm_me_write(uint32_t due, int offset, uint8_t data);
+void s32_pcm_me_mem(uint32_t due, uint16_t address, uint8_t data);
+/* the wave memory page dest_page shows the 256 bytes at rom_offset (a multiple of 256, under 4 MB) of the sound ROM */
+void s32_pcm_me_map(uint32_t due, uint32_t dest_page, const uint8_t *rom_base, uint32_t rom_offset);
+void s32_pcm_me_advance(uint32_t due);
+
+/* The mix, on the ME: a job takes the three chips' samples (up to 'upto' of each: what the frames before have
+   delivered), resamples them to the output rate and mixes them as play_frame did. The job's result is taken a
+   frame later, so the CPU never waits for it. */
+typedef struct s32_mix_job
+{
+	uint32_t upto[3];       /* samples of each chip the job may use (FM 0, FM 1, PCM) */
+	int32_t fm_gain;        /* 15-bit gains */
+	int32_t pcm_gain;
+	uint32_t fm_step;       /* 16.16 chip samples a mixed one steps */
+	uint32_t pcm_step;
+	uint32_t limit;         /* at most this many mixed samples */
+} s32_mix_job;
+
+#define S32_MIX_MAX_SAMPLES 2400
+
+void s32_mix_me_post(const s32_mix_job *job);
+/* The job before the one just posted: its mixed samples (stereo int16) are copied to 'out' (S32_MIX_MAX_SAMPLES * 2)
+   and their number returned; 0 when there is none yet (the first frame). */
+uint32_t s32_mix_me_take(int16_t *out);
 
 #ifdef __cplusplus
 }

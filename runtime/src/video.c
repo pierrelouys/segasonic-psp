@@ -1357,24 +1357,9 @@ static const uint16_t *gu_prepare_layer_lut(int layer_index)
 
 static bool gu_layer_frame_supported(void)
 {
-	if (!gu_compositor || !gu_layer_targets_lock || !gu_layer_targets_unlock) return false;
-	/* Direct LUT output is exact for a normal layer, but the 5-bit GE texture has
-	   already clipped palette+offset values. The software reference blend combines
-	   unclipped values first, then clips. Keep indexed source rows whenever an active
-	   blend could need that distinction (or when a shadow forces software fallback). */
-	if (bit(mixer_register(0x4e), 11))
-	{
-		bool has_blend = false;
-		for (int index = LAYER_TEXT; index <= LAYER_BITMAP; index++)
-			has_blend |= ((mixer_register(0x30 + 2 * (uint32_t)index) >> 6) & 0xffu) != 0;
-		if (has_blend)
-		{
-			for (int reg = 0x40; reg <= 0x4a; reg += 2)
-				if (sign_extend(mixer_register((uint32_t)reg), 6) != 0)
-					return false;
-		}
-	}
-	return true;
+	/* Layers are always drawn from the GE's own textures: the cache serves every scene, including ones that fade
+	   or blend with colour offsets (the blend of clipped 5-bit values is what the GE path does everywhere). */
+	return gu_compositor && gu_layer_targets_lock && gu_layer_targets_unlock;
 }
 #endif
 
@@ -1390,9 +1375,44 @@ static int draw_layers(int mask);
 typedef struct gu_tile_candidate
 {
 	uint16_t color, page, slot;
-	int16_t x, y;
+	int16_t x, y, w, h;
 	bool flip_x, flip_y;
 } gu_tile_candidate;
+
+static uint64_t gu_tile_rejects[32];       /* by the return in gu_plan_tile_layer that sent a layer to the CPU */
+static const s32_video_gu_tile_layer *gu_reject(int which)
+{
+	gu_tile_rejects[which & 31]++;
+	return NULL;
+}
+void s32_video_gu_tile_rejects_read_reset(uint64_t out[32])
+{
+	memcpy(out, gu_tile_rejects, sizeof(gu_tile_rejects));
+	memset(gu_tile_rejects, 0, sizeof(gu_tile_rejects));
+}
+
+static int64_t gu_floor_div(int64_t n, int64_t d)
+{
+	int64_t q = n / d;
+	if (n % d != 0 && ((n < 0) != (d < 0)))
+		q--;
+	return q;
+}
+
+/* The screen pixels [first, end) of an axis whose source (12.20: a + pixel * s) lies in [low, high) */
+static void gu_axis_span(int64_t a, int64_t s, int64_t low, int64_t high, int *first, int *end)
+{
+	if (s > 0)
+	{
+		*first = (int)(-gu_floor_div(a - low, s));
+		*end = (int)(-gu_floor_div(a - high, s));
+	}
+	else
+	{
+		*first = (int)gu_floor_div(high - a, s) + 1;
+		*end = (int)gu_floor_div(low - a, s) + 1;
+	}
+}
 
 static s32_video_gu_tile gu_tiles[4][S32_VIDEO_GU_TILE_MAX];
 static s32_video_gu_tile_run gu_tile_runs[4][S32_VIDEO_GU_TILE_MAX];
@@ -1442,23 +1462,32 @@ static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *h
 	s32_video_gu_tile *tiles = gu_tiles[number];
 	s32_video_gu_tile_run *runs = gu_tile_runs[number];
 
-	if (!atlas || video.tile_count != 16384u || own_cell_marks != NULL || s32_video_tile_observer != NULL)
-		return NULL;
-	if (bit(video_register(0x02), 11 + number))            /* a clip window */
-		return NULL;
+	int64_t ax, sx, ay, sy;          /* source = a + screen * s, 12.20, per axis */
+	const int width = video.visible.right + 1;
+	int clip_count = 0;
+	s32_video_gu_clip clip[S32_VIDEO_GU_CLIP_MAX];
+
+	if (!atlas || video.tile_count != 16384u || s32_video_tile_observer != NULL)
+		return gu_reject(1);
 	flips_of(number, &flip_x, &flip_y);
-	if (flip_x || flip_y)
-		return NULL;
 	bank = pages_of(number, pages);
 	if (number >= 2)
 	{
 		const uint16_t line_control = video_register(0x04);
 
 		if (bit(line_control, number - 2) || bit(line_control, number) || bit(line_control, number + 2))
-			return NULL;                                   /* row scroll, row select or line windows */
+			return gu_reject(2);                                   /* row scroll, row select or line windows */
+		sx = flip_x ? -(int64_t)(1 << 20) : (int64_t)(1 << 20);
+		sy = flip_y ? -(int64_t)(1 << 20) : (int64_t)(1 << 20);
 		x0 = (video_register(0x12 + 8 * (uint32_t)number) & 0x3ff) - (video_register(0x30 + 4 * (uint32_t)number) & 0x1ff)
 			- video.side;
 		y0 = video_register(0x16 + 8 * (uint32_t)number) & 0x1ff;
+		if (flip_x)
+			x0 += video.visible.right + video.visible.left;
+		if (flip_y)
+			y0 += video.visible.bottom;
+		ax = ((int64_t)x0 * 1048576) & 0x3fffffffLL;
+		ay = ((int64_t)y0 * 1048576) & 0x1fffffffLL;
 	}
 	else
 	{
@@ -1466,60 +1495,168 @@ static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *h
 		const uint32_t center = 0x30 + 4 * (uint32_t)number;
 		int x_zoom = video_register(0x50 + 4 * (uint32_t)number) & 0xfff;
 		int y_zoom = bit(video_register(0x00), 14) ? video_register(0x52 + 4 * (uint32_t)number) & 0xfff : x_zoom;
-		uint32_t x_start, source_y;
+		uint32_t x_step, y_step, x_start, source_y;
 
 		if (x_zoom < 0x80)
 			x_zoom = 0x80;
 		if (y_zoom < 0x80)
 			y_zoom = 0x80;
-		if (x_zoom != 0x200 || y_zoom != 0x200)
-			return NULL;                                   /* zoomed */
-		/* draw_zoomed's start at zoom 1:1 (step 1 << 20); the fraction cannot carry into the pixel */
+		x_step = (0x200u << 20) / (uint32_t)x_zoom;
+		y_step = (0x200u << 20) / (uint32_t)y_zoom;
+		/* exactly draw_zoomed's start and steps */
 		x_start = (uint32_t)(video_register(scroll + 2) & 0x3ff) << 20;
 		x_start += (uint32_t)(video_register(scroll) & 0xff00) << 4;
 		source_y = (uint32_t)(video_register(scroll + 6) & 0x1ff) << 20;
 		source_y += (uint32_t)(video_register(scroll + 4) & 0xfe00) << 4;
-		x_start -= (uint32_t)sign_extend(video_register(center), 9) << 20;
-		source_y -= (uint32_t)sign_extend(video_register(center + 2), 9) << 20;
-		x_start += (uint32_t)(video.visible.left - video.side) << 20;
-		source_y += (uint32_t)video.visible.top << 20;
-		x0 = (int)(x_start >> 20);
-		y0 = (int)(source_y >> 20);
+		x_start -= (uint32_t)sign_extend(video_register(center), x_zoom != 0x200 ? 10 : 9) * x_step;
+		source_y -= (uint32_t)sign_extend(video_register(center + 2), y_zoom != 0x200 ? 10 : 9) * y_step;
+		x_start += (uint32_t)(video.visible.left - video.side) * x_step;
+		source_y += (uint32_t)video.visible.top * y_step;
+		if (flip_y)
+		{
+			source_y += (uint32_t)(video.visible.bottom - 2 * video.visible.top) * y_step;
+			y_step = 0u - y_step;
+		}
+		if (flip_x)
+		{
+			x_start += (uint32_t)(video.visible.right - 2 * video.visible.left) * x_step;
+			x_step = 0u - x_step;
+		}
+		sx = (int32_t)x_step;
+		sy = (int32_t)y_step;
+		ax = (int64_t)((x_start - (uint32_t)video.visible.left * x_step) & 0x3fffffffu);
+		ay = (int64_t)((source_y - (uint32_t)video.visible.top * y_step) & 0x1fffffffu);
+	}
+	if (bit(video_register(0x02), 11 + number))            /* clip windows: the rows' drawn spans, as rectangles */
+	{
+		static uint16_t row_spans[256][9][2];
+		static uint8_t row_span_count[256];
+		bool done[256];
+		const bool first_drawn = find_clip_runs(true, bit(video_register(0x02), 6 + number),
+			(video_register(0x06) >> (4 * number)) & 0x0f, &video.runs);
+		int open_first[9][2], open_count = 0, open_row = 0;
+		int prev_index = -1;
+
+		memset(done, 0, sizeof(done));
+		for (int y = video.visible.top; y <= video.visible.bottom + 1; y++)
+		{
+			const int index = y <= video.visible.bottom ? video.runs.list_of_row[y] : -1;
+			int n = 0;
+
+			if (index >= 0 && !done[index])
+			{
+				uint8_t covered[S32_VIDEO_MAX_WIDTH];
+				const uint16_t *runs = video.runs.lists[index];
+				bool drawn = first_drawn;
+
+				memset(covered, 0, sizeof(covered));
+				for (;; runs++, drawn = !drawn)
+				{
+					const int end = runs[1] < WIDTH ? runs[1] : WIDTH;
+					const int first = runs[0];
+
+					if (first < end)
+						memset(covered + first, drawn ? 1 : 0, (size_t)(end - first));
+					if (runs[1] > video.visible.right)
+						break;
+				}
+				for (int x = 0; x < width && n < 9; x++)
+					if (covered[x])
+					{
+						int e = x;
+						while (e < width && covered[e])
+							e++;
+						row_spans[index][n][0] = (uint16_t)x;
+						row_spans[index][n][1] = (uint16_t)e;
+						n++;
+						x = e;
+					}
+				row_span_count[index] = (uint8_t)n;
+				done[index] = true;
+			}
+			if (index != prev_index)
+			{
+				/* the previous row set ends here: its spans leave as rectangles */
+				for (int k = 0; k < open_count; k++)
+				{
+					if (clip_count >= S32_VIDEO_GU_CLIP_MAX)
+						return gu_reject(3);
+					clip[clip_count].x0 = (int16_t)open_first[k][0];
+					clip[clip_count].x1 = (int16_t)open_first[k][1];
+					clip[clip_count].y0 = (int16_t)open_row;
+					clip[clip_count].y1 = (int16_t)y;
+					clip_count++;
+				}
+				open_count = 0;
+				if (index >= 0)
+				{
+					for (int k = 0; k < row_span_count[index]; k++)
+					{
+						open_first[k][0] = row_spans[index][k][0];
+						open_first[k][1] = row_spans[index][k][1];
+					}
+					open_count = row_span_count[index];
+					open_row = y;
+				}
+				prev_index = index;
+			}
+		}
+		if (clip_count == 0)
+			return gu_reject(4);                                   /* clipped away entirely: let the raster say so */
 	}
 	lut = gu_prepare_layer_lut(LAYER_NBG0 + number);
 	if (!lut)
-		return NULL;
+		return gu_reject(5);
 
 	{
-		const int width = video.visible.right + 1;
-		const int first_column = x0 & 0x3ff;
-		const int first_row = y0 & 0x1ff;
-		const int offset_x = first_column & 15;
-		const int offset_y = first_row & 15;
-		const int columns = (width + offset_x + 15) / 16;
-		const int rows = (HEIGHT + offset_y + 15) / 16;
+		/* the source cells the picture covers, in unwrapped source pixels; each lands on the screen pixels whose
+		   source falls in it (the same pixels the CPU raster gives it), so a zoomed cell is a quad of its size */
+		const int64_t span_x = sx * (int64_t)(width - 1);
+		const int64_t span_y = sy * (int64_t)(HEIGHT - 1);
+		const int64_t low_x = (span_x < 0 ? ax + span_x : ax) >> 24;     /* in cells of 16 pixels */
+		const int64_t high_x = (span_x < 0 ? ax : ax + span_x) >> 24;
+		const int64_t low_y = (span_y < 0 ? ay + span_y : ay) >> 24;
+		const int64_t high_y = (span_y < 0 ? ay : ay + span_y) >> 24;
+		const bool zoomed = (sx != 0x100000 && sx != -0x100000) || (sy != 0x100000 && sy != -0x100000);
 
-		for (int row = 0; row < rows; row++)
-			for (int column = 0; column < columns; column++)
+		if ((high_x - low_x + 1) * (high_y - low_y + 1) > 4096)
+			return gu_reject(6);
+		for (int64_t row = low_y; row <= high_y; row++)
+			for (int64_t column = low_x; column <= high_x; column++)
 			{
-				const unsigned u = (unsigned)((first_column & ~15) + column * 16) & 0x3ffu;
-				const unsigned v = (unsigned)((first_row & ~15) + row * 16) & 0x1ffu;
+				const unsigned u = (unsigned)(column * 16) & 0x3ffu;
+				const unsigned v = (unsigned)(row * 16) & 0x1ffu;
 				const unsigned map_column = u >> 4;
 				const int page = pages[((v >> 8) & 1u) * 2u + (map_column >> 5)];
-				const uint16_t cell = video_word((uint32_t)page * 512u + ((v >> 4) & 15u) * 32u + (map_column & 31u));
+				const uint32_t cell_index = (uint32_t)page * 512u + ((v >> 4) & 15u) * 32u + (map_column & 31u);
+				/* the console's side cells (wide picture) stand in for video RAM's where marked */
+				const uint16_t cell = own_cell_marks && own_cell_marks[cell_index] ? own_cell_words[cell_index] : video_word(cell_index);
 				const uint32_t tile = ((uint32_t)bank << 13 | (cell & 0x1fffu)) % video.tile_count;
+				int cx0, cx1, cy0, cy1;
 				gu_tile_candidate *out;
 
-				if (s32_video_cell_blank(cell) || count >= S32_VIDEO_GU_TILE_MAX)
+				if (s32_video_cell_blank(cell))
 					continue;
+				gu_axis_span(ax, sx, column * 16 * 1048576, (column * 16 + 16) * 1048576, &cx0, &cx1);
+				gu_axis_span(ay, sy, row * 16 * 1048576, (row * 16 + 16) * 1048576, &cy0, &cy1);
+				if (cx1 <= cx0 || cy1 <= cy0 || cx1 <= 0 || cx0 >= width || cy1 <= 0 || cy0 >= HEIGHT)
+					continue;
+				if (count >= S32_VIDEO_GU_TILE_MAX)
+				{
+					if (zoomed)
+						return gu_reject(7);
+					continue;
+				}
 				out = &candidates[count++];
 				out->color = (uint16_t)((cell >> 4) & 0x1ffu);
 				out->page = (uint16_t)(tile >> 10);
 				out->slot = (uint16_t)(tile & 1023u);
-				out->x = (int16_t)(column * 16 - offset_x);
-				out->y = (int16_t)(row * 16 - offset_y);
-				out->flip_x = (cell & 0x4000u) != 0;
-				out->flip_y = (cell & 0x8000u) != 0;
+				out->x = (int16_t)cx0;
+				out->y = (int16_t)cy0;
+				out->w = (int16_t)(cx1 - cx0);
+				out->h = (int16_t)(cy1 - cy0);
+				out->flip_x = ((cell & 0x4000u) != 0) != (sx < 0);
+				out->flip_y = ((cell & 0x8000u) != 0) != (sy < 0);
 			}
 	}
 	qsort(candidates, (size_t)count, sizeof(candidates[0]), gu_tile_compare);
@@ -1532,6 +1669,8 @@ static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *h
 
 		out->x = in->x;
 		out->y = in->y;
+		out->w = in->w;
+		out->h = in->h;
 		out->u0 = in->flip_x ? (uint16_t)(u + 16u) : u;
 		out->u1 = in->flip_x ? u : (uint16_t)(u + 16u);
 		out->v0 = in->flip_y ? (uint16_t)(v + 16u) : v;
@@ -1547,6 +1686,8 @@ static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *h
 		runs[run_count - 1].count++;
 		hash = (hash ^ (uint32_t)(uint16_t)out->x) * 16777619u;
 		hash = (hash ^ (uint32_t)(uint16_t)out->y) * 16777619u;
+		hash = (hash ^ (uint32_t)(uint16_t)out->w) * 16777619u;
+		hash = (hash ^ (uint32_t)(uint16_t)out->h) * 16777619u;
 		hash = (hash ^ out->u0) * 16777619u;
 		hash = (hash ^ out->v0) * 16777619u;
 		hash = (hash ^ out->u1) * 16777619u;
@@ -1559,6 +1700,15 @@ static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *h
 	gu_tile_layers[number].tiles = tiles;
 	gu_tile_layers[number].runs = runs;
 	gu_tile_layers[number].run_count = run_count;
+	gu_tile_layers[number].clip_count = clip_count;
+	for (int i = 0; i < clip_count; i++)
+	{
+		gu_tile_layers[number].clip[i] = clip[i];
+		hash = (hash ^ (uint32_t)(uint16_t)clip[i].x0) * 16777619u;
+		hash = (hash ^ (uint32_t)(uint16_t)clip[i].y0) * 16777619u;
+		hash = (hash ^ (uint32_t)(uint16_t)clip[i].x1) * 16777619u;
+		hash = (hash ^ (uint32_t)(uint16_t)clip[i].y1) * 16777619u;
+	}
 	gu_tile_layers_drawn++;
 	gu_tile_cells_drawn += (uint64_t)count;
 	*hash_out = hash ? hash : 1u;
@@ -4190,7 +4340,7 @@ void s32_video_draw_frame(void)
 		uint16_t *targets[LAYERS] = { 0 };
 		int target_strides[LAYERS] = { 0 };
 		const bool targets_supported = gu_layer_frame_supported();
-		const bool cacheable = targets_supported && own_cell_marks == NULL && s32_video_tile_observer == NULL;
+		const bool cacheable = targets_supported && s32_video_tile_observer == NULL;
 		const int drawn_mask = layer_mask & ((1 << LAYER_BACKDROP) - 1);
 		/* The external tile bank is not stored in the tilemap-register window.
 		   Invalidate only NBG0-NBG3 when its latch changes; text, bitmap and backdrop
@@ -4429,6 +4579,34 @@ void s32_video_set_cells(const uint16_t *words, const uint8_t *marks)
 	   read by tile_page_pixel() and must not invalidate every cached page each frame. */
 	own_cell_words = words;
 	own_cell_marks = words ? marks : NULL;
+#ifdef __PSP__
+	{
+		/* The raster cache stays valid while the console's cells do: a fingerprint of the marked cells and their
+		   words, and a change of it advances every layer's epoch like a video RAM write would. */
+		static uint32_t previous_fingerprint;
+		uint32_t fingerprint = 0;
+
+		if (words && marks)
+			for (uint32_t i = 0; i < S32_VIDEO_CELLS; i += 4u)
+			{
+				uint32_t quad;
+
+				memcpy(&quad, marks + i, sizeof(quad));
+				if (!quad)
+					continue;
+				for (uint32_t k = i; k < i + 4u; k++)
+					if (marks[k])
+						fingerprint = (fingerprint ^ (k << 16 | words[k])) * 16777619u + 1u;
+			}
+		if (fingerprint != previous_fingerprint)
+		{
+			previous_fingerprint = fingerprint;
+			for (int layer = 0; layer < LAYERS; layer++)
+				if (++layer_raster_vram_epoch[layer] == 0)
+					layer_raster_vram_epoch[layer] = 1;
+		}
+	}
+#endif
 }
 
 #ifdef __PSP__
