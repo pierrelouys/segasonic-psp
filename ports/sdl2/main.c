@@ -323,6 +323,63 @@ typedef struct psp_gu_compose_key
 static psp_gu_compose_key psp_gu_last_compose_key;
 static bool psp_gu_last_compose_key_valid;
 static bool psp_gu_sprite_rows_unchanged;
+
+/* Free heap without allocating: mallinfo() plus the part of the heap block that malloc has not been given yet. The heap
+   block's end is found once, at startup, by taking blocks until malloc refuses and reading sbrk(0). */
+extern void *sbrk(ptrdiff_t increment);
+static uintptr_t psp_heap_end;
+static void psp_memory_start(void)
+{
+    static const size_t steps[] = { 256u * 1024u, 64u * 1024u, 16u * 1024u, 4u * 1024u };
+    void *head = NULL;
+    void *brk;
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++)
+    {
+        void *block;
+        while ((block = malloc(steps[i])) != NULL)
+        {
+            *(void **)block = head;
+            head = block;
+        }
+    }
+    brk = sbrk(0);
+    while (head)
+    {
+        void *next = *(void **)head;
+        free(head);
+        head = next;
+    }
+    if (brk != (void *)-1)
+        psp_heap_end = (uintptr_t)brk;
+}
+static bool psp_memory_sample(unsigned *free_kib, unsigned *top_kib, unsigned *used_kib)
+{
+    struct mallinfo mi;
+    void *brk;
+    uint32_t room = 0;
+    if (!psp_heap_end)
+        return false;
+    mi = mallinfo();
+    brk = sbrk(0);
+    if (brk != (void *)-1 && psp_heap_end > (uintptr_t)brk)
+        room = (uint32_t)(psp_heap_end - (uintptr_t)brk);
+    *free_kib = ((uint32_t)mi.fordblks + room) / 1024u;
+    *top_kib = ((uint32_t)mi.keepcost + room) / 1024u;
+    *used_kib = (uint32_t)mi.uordblks / 1024u;
+    return true;
+}
+/* Sprites the GE draws from the atlas pages (frame->native_sprites): the list sorted by group, the previous list for the
+   unchanged-frame test, and each group's draw description */
+static s32_video_gu_sprite psp_gu_native_sorted[S32_VIDEO_GU_SPRITE_MAX];
+static s32_video_gu_sprite psp_gu_native_previous[S32_VIDEO_GU_SPRITE_MAX];
+static int psp_gu_native_previous_count;
+static int psp_gu_native_previous_tables;
+static uint16_t psp_gu_native_previous_table_data[S32_VIDEO_GU_PEN_TABLES][17];
+static bool psp_gu_native_previous_valid;
+static s32_video_gu_sprite_group psp_gu_native_groups[16];
+static s32_video_gu_sprite_set psp_gu_native_set;
+static s32_video_gu_sprite_pass psp_gu_native_passes[16][2];   /* by group: colors, then shadow */
+static bool psp_gu_native_pass_used[16][2];
 static uint64_t psp_gu_cached_target_frames;
 /* Break the combined video-mixer profile into CPU preparation, texture upload,
    and SDL/GE command submission. This identifies whether a slow mixer is CPU-side
@@ -2044,6 +2101,109 @@ failed:
    layer mask admits every surface that can be below this layer. If a mask is
    selective, the destination may contain a surface the arcade mixer would
    reject, so retain the reference software mixer for that frame. */
+/* The GE draws the sprites into its sprite buffer in list order (see s32_video_gu_sprite_set); a pass then takes each
+   group's pixels out. This finds each group's colors and the parts of the buffer its passes need. */
+static bool psp_gu_prepare_native_sprites(const s32_video_gu_frame *frame)
+{
+    const s32_video_gu_native_sprites *list = frame->native_sprites;
+    const s32_video_gu_surface *sprite_surfaces[16] = { 0 };
+    int box[16][4], shadow_box[4];
+    bool has_color[16] = { false };
+    bool has_shadow = false;
+    const int count = list ? list->count : 0;
+    const unsigned empty_group = (0x7fffu >> frame->sprite_group_shift) & frame->sprite_group_mask;
+
+    memset(&psp_gu_native_set, 0, sizeof(psp_gu_native_set));
+    memset(psp_gu_native_pass_used, 0, sizeof(psp_gu_native_pass_used));
+    if (count < 0 || count > S32_VIDEO_GU_SPRITE_MAX)
+        return false;
+    for (int i = 0; i < frame->surface_count; i++)
+        if (frame->surfaces[i].is_sprite && frame->surfaces[i].index < 16)
+            sprite_surfaces[frame->surfaces[i].index] = &frame->surfaces[i];
+    for (int i = 0; i < count; i++)
+    {
+        const s32_video_gu_sprite *sprite = &list->sprites[i];
+        const unsigned g = sprite->group & 15u;
+        int *target = sprite->shadow ? shadow_box : box[g];
+        bool *has = sprite->shadow ? &has_shadow : &has_color[g];
+        const int x1 = sprite->x + (int)sprite->w, y1 = sprite->y + (int)sprite->h;
+
+        if (!*has)
+        {
+            target[0] = sprite->x; target[1] = sprite->y; target[2] = x1; target[3] = y1;
+            *has = true;
+        }
+        else
+        {
+            if (sprite->x < target[0]) target[0] = sprite->x;
+            if (sprite->y < target[1]) target[1] = sprite->y;
+            if (x1 > target[2]) target[2] = x1;
+            if (y1 > target[3]) target[3] = y1;
+        }
+    }
+    for (unsigned g = 0; g < 16; g++)
+    {
+        if (!sprite_surfaces[g])
+            continue;
+        if (has_color[g])
+        {
+            psp_gu_native_set.luts[g] = psp_gu_get_palette(frame, sprite_surfaces[g], 8u + g);
+            if (!psp_gu_native_set.luts[g])
+                return false;
+            psp_gu_native_passes[g][0] = (s32_video_gu_sprite_pass){ box[g][0], box[g][1],
+                box[g][2] - box[g][0], box[g][3] - box[g][1], g + 1u, 0u, false };
+            psp_gu_native_pass_used[g][0] = true;
+        }
+        if (has_shadow)
+        {
+            psp_gu_native_passes[g][1] = (s32_video_gu_sprite_pass){ shadow_box[0], shadow_box[1],
+                shadow_box[2] - shadow_box[0], shadow_box[3] - shadow_box[1],
+                254u - g, g == empty_group ? 255u : 0u, true };
+            psp_gu_native_pass_used[g][1] = true;
+        }
+    }
+    psp_gu_native_set.sprites = count ? list->sprites : NULL;
+    psp_gu_native_set.count = count;
+    psp_gu_native_set.sprite_bits = frame->sprite_bits;
+    psp_gu_native_set.shift = frame->sprite_group_shift;
+    psp_gu_native_set.mask = frame->sprite_group_mask;
+    psp_gu_native_set.tables = list ? (const uint16_t (*)[17])list->tables : NULL;
+    psp_gu_native_set.ram_texture = list ? list->ram_texture : NULL;
+    psp_gu_sprite_rows_unchanged = psp_gu_native_previous_valid && psp_gu_native_previous_count == count &&
+        psp_gu_native_previous_tables == (list ? list->table_count : 0) && !(list && list->has_ram) &&
+        (count == 0 || memcmp(psp_gu_native_previous, list->sprites, sizeof(list->sprites[0]) * (size_t)count) == 0) &&
+        (!list || list->table_count == 0 ||
+         memcmp(psp_gu_native_previous_table_data, list->tables, sizeof(list->tables[0]) * (size_t)list->table_count) == 0);
+    if (list && list->table_count > 0)
+        memcpy(psp_gu_native_previous_table_data, list->tables, sizeof(list->tables[0]) * (size_t)list->table_count);
+    psp_gu_native_previous_tables = list ? list->table_count : 0;
+    if (count > 0)
+        memcpy(psp_gu_native_previous, list->sprites, sizeof(list->sprites[0]) * (size_t)count);
+    psp_gu_native_previous_count = count;
+    psp_gu_native_previous_valid = true;
+    /* the staged pair atlases no longer hold what is shown */
+    psp_gu_sprite_snapshot_valid = false;
+    return true;
+}
+
+/* How much a blending layer blends: its blend mask against the surface right below it (the arcade mixer uses the
+   topmost pixel below, which is what the GE has there too wherever that surface has one) */
+static Uint8 psp_gu_blend_alpha(const s32_video_gu_frame *frame, const s32_video_gu_surface *surface)
+{
+    const int index = (int)(surface - frame->surfaces);
+    const s32_video_gu_surface *lower;
+    bool blends;
+
+    if (surface->blend == 0 || index <= 0)
+        return 255;
+    lower = &frame->surfaces[index - 1];
+    if (lower->is_sprite)
+        blends = (surface->blend & (1u << 6)) && (surface->sprite_blend & (1u << lower->index));
+    else
+        blends = (surface->blend & (1u << lower->index)) != 0;
+    return blends ? (Uint8)(((7u - frame->blend_factor) * 255u + 4u) / 8u) : 255;
+}
+
 static bool psp_gu_blend_mask_supported(const s32_video_gu_frame *frame, int surface_index)
 {
     const s32_video_gu_surface *surface = &frame->surfaces[surface_index];
@@ -2137,6 +2297,25 @@ static bool psp_gu_queue_tile_layer(const s32_video_gu_tile_layer *layer, int wi
     return true;
 }
 
+static bool psp_gu_queue_sprite_group(const s32_video_gu_sprite_pass *group, Uint8 priority)
+{
+    s32_psp_draw_command command;
+    memset(&command, 0, sizeof(command));
+    command.texture.handle = group;
+    command.texture.flags = S32_PSP_TEXTURE_EXTERNAL | S32_PSP_TEXTURE_SPRITES;
+    command.source.w = command.destination.w = 1;
+    command.source.h = command.destination.h = 1;
+    command.priority = priority;
+    command.alpha = 255;
+    command.blend = S32_PSP_BLEND_ALPHA;
+    if (!s32_psp_draw_queue_push(&psp_gu_draw_queue, &command))
+    {
+        psp_gu_draw_stats.rejected_commands++;
+        return false;
+    }
+    return true;
+}
+
 /* Convert one prepared native GU texture rectangle into the fixed command stream. */
 static bool psp_gu_queue_texture_copy(psp_gu_texture *texture, const SDL_Rect *source,
     const SDL_Rect *destination, Uint8 alpha, Uint8 priority)
@@ -2178,7 +2357,14 @@ static bool psp_gu_native_begin(void *userdata)
     const s32_video_gu_frame *frame = (const s32_video_gu_frame *)userdata;
     psp_gu_native_submit_failed = false;
     psp_gu_tile_submit_failed = false;
-    return frame && s32_psp_video_begin_composition(frame->width, picture_width());
+    if (!frame || !s32_psp_video_begin_composition(frame->width, picture_width()))
+        return false;
+    if (psp_gu_native_set.count > 0 && !s32_psp_video_render_sprite_buffer(&psp_gu_native_set))
+    {
+        psp_gu_native_submit_failed = true;
+        return false;
+    }
+    return true;
 }
 
 static bool psp_gu_native_submit(void *userdata, const s32_psp_draw_command *command)
@@ -2186,6 +2372,13 @@ static bool psp_gu_native_submit(void *userdata, const s32_psp_draw_command *com
     bool ok;
     psp_gu_texture *texture;
     (void)userdata;
+    if (command && (command->texture.flags & S32_PSP_TEXTURE_EXTERNAL) && command->texture.handle &&
+        (command->texture.flags & S32_PSP_TEXTURE_SPRITES))
+    {
+        ok = s32_psp_video_draw_sprites(command->texture.handle, command->alpha);
+        psp_gu_native_submit_failed = !ok;
+        return ok;
+    }
     if (command && (command->texture.flags & S32_PSP_TEXTURE_EXTERNAL) && command->texture.handle)
     {
         ok = s32_psp_video_draw_tile_layer(command->texture.handle, command->alpha);
@@ -2232,6 +2425,7 @@ static bool psp_gu_compose(const s32_video_gu_frame *frame, void *userdata)
     SDL_Rect source, destination;
     psp_gu_compose_key current_key;
     bool same_composed_key = false;
+    bool native_sprites = false;
     uint64_t submit_started = 0;
     bool submit_timer_active = false;
     (void)userdata;
@@ -2265,11 +2459,6 @@ static bool psp_gu_compose(const s32_video_gu_frame *frame, void *userdata)
         if ((surface->is_sprite && surface->index >= 16) ||
             (!surface->is_sprite && (surface->index >= 8 || (!surface->pixels && !surface->tile_layer))))
             goto fallback;
-        if (!psp_gu_blend_mask_supported(frame, i))
-        {
-            fallback_reason = PSP_GU_FALLBACK_BLEND_UNSUPPORTED;
-            goto fallback;
-        }
         if (surface->blend != 0)
             blend_surface_count++;
     }
@@ -2280,10 +2469,25 @@ static bool psp_gu_compose(const s32_video_gu_frame *frame, void *userdata)
 
     /* Compact sprite texels into persistent native pair-atlas textures. The source
        framebuffer is classified once; only previous-frame occupied spans are cleared. */
+    native_sprites = frame->native_sprites != NULL;
+    if (native_sprites || frame->native_sprites == NULL)
+    {
+        native_sprites = true;
+        const uint64_t started = SDL_GetPerformanceCounter();
+        const bool prepared = psp_gu_prepare_native_sprites(frame);
+        psp_gu_sprite_prepare_ticks += SDL_GetPerformanceCounter() - started;
+        if (!prepared)
+        {
+            fallback_reason = PSP_GU_FALLBACK_SPRITE_PREPARE;
+            goto fallback;
+        }
+    }
+    else
     {
         const uint64_t started = SDL_GetPerformanceCounter();
         const bool prepared = psp_gu_prepare_sprite_groups(frame, boxes, shadow_boxes);
         psp_gu_sprite_prepare_ticks += SDL_GetPerformanceCounter() - started;
+        psp_gu_native_previous_valid = false;
         if (!prepared)
         {
             fallback_reason = PSP_GU_FALLBACK_SPRITE_PREPARE;
@@ -2337,6 +2541,17 @@ static bool psp_gu_compose(const s32_video_gu_frame *frame, void *userdata)
         if (surface->is_sprite)
         {
             const int group = surface->index;
+            if (native_sprites)
+            {
+                for (int pass = 0; pass < 2; pass++)
+                    if (psp_gu_native_pass_used[group][pass] &&
+                        !psp_gu_queue_sprite_group(&psp_gu_native_passes[group][pass], surface->priority))
+                    {
+                        fallback_reason = PSP_GU_FALLBACK_RENDER;
+                        goto fallback;
+                    }
+                continue;
+            }
             if (boxes[group].used)
             {
                 source_texture = psp_gu_sprite_atlases[group >> 1];
@@ -2380,9 +2595,7 @@ static bool psp_gu_compose(const s32_video_gu_frame *frame, void *userdata)
         }
         else if (surface->tile_layer)
         {
-            Uint8 alpha = 255;
-            if (surface->blend != 0)
-                alpha = (Uint8)(((7u - frame->blend_factor) * 255u + 4u) / 8u);
+            const Uint8 alpha = psp_gu_blend_alpha(frame, surface);
             if (!psp_gu_queue_tile_layer(surface->tile_layer, frame->width, alpha, surface->priority))
             {
                 fallback_reason = PSP_GU_FALLBACK_RENDER;
@@ -2403,9 +2616,7 @@ static bool psp_gu_compose(const s32_video_gu_frame *frame, void *userdata)
             destination.h = S32_VIDEO_HEIGHT;
         }
         {
-            Uint8 alpha = 255;
-            if (!surface->is_sprite && surface->blend != 0)
-                alpha = (Uint8)(((7u - frame->blend_factor) * 255u + 4u) / 8u);
+            const Uint8 alpha = surface->is_sprite ? 255 : psp_gu_blend_alpha(frame, surface);
             if (!source_texture || !psp_gu_queue_texture_copy(source_texture,
                 &source, &destination, alpha, surface->priority))
             {
@@ -2763,12 +2974,14 @@ static void on_frame_shown(void)
 	/* Console control sheets need CPU readback; retain the exact software fallback there. */
 	if (prompt_sheet && console_controls_row(0) >= 0)
 	{
+		s32_video_set_native_sprites(false);
 		s32_video_set_gu_compositor(NULL, NULL);
 		s32_video_set_gu_layer_targets(NULL, NULL, NULL);
 	}
 	else
 #endif
 	{
+		s32_video_set_native_sprites(s32_sprite_atlas_available());
 		s32_video_set_gu_compositor(psp_gu_compose, NULL);
 		s32_video_set_gu_layer_targets(psp_gu_layer_targets_lock, psp_gu_layer_targets_unlock, NULL);
 	}
@@ -3908,6 +4121,11 @@ static void log_pace(bool frame_made)
 				profile_pager_evictions_seen = evictions;
 			}
 			{
+				unsigned free_kib, top_kib, used_kib;
+				if (psp_memory_sample(&free_kib, &top_kib, &used_kib))
+					fprintf(stderr, "  heap: %u KiB free, %u KiB in the top block, %u KiB in use\n", free_kib, top_kib, used_kib);
+			}
+			{
 				fprintf(stderr, "  GE mixer: composed %llu frames (direct-layer %llu); cached-target reuses %llu; software fallbacks %llu\n",
 					(unsigned long long)psp_gu_composed_frames,
 					(unsigned long long)psp_gu_direct_layer_frames,
@@ -4309,6 +4527,28 @@ static game_data_result load_assets(const char *base, const char *saves, char *p
 	switch (s32_pager_open(path, 0))
 	{
 	case PAGER_OK:
+#ifdef __PSP__
+		{
+			/* the sprite pages the GE draws from: as much main memory as the heap can spare, kept swizzled as stored */
+			unsigned free_kib, top_kib, used_kib, atlas_w, atlas_h;
+			size_t bytes = 0;
+			void *pool = NULL;
+			s32_sprite_atlas_size(&atlas_w, &atlas_h);
+			if (psp_memory_sample(&free_kib, &top_kib, &used_kib) && top_kib * 1024u > 2560u * 1024u)
+			{
+				bytes = (size_t)top_kib * 1024u - 2048u * 1024u;
+				if (bytes > 2048u * 1024u)
+					bytes = 2048u * 1024u;
+				pool = malloc(bytes);
+			}
+			if (!pool || bytes < (size_t)atlas_w * atlas_h * 4u)
+			{
+				fprintf(stderr, "FATAL: no memory for the sprite page cache (heap top block %u KiB)\n", top_kib);
+				abort();
+			}
+			s32_sprite_atlas_set_pool(pool, bytes);
+		}
+#endif
 		/* the GE reads the tile atlas the CPU just wrote: it must be in memory, not in our data cache */
 		sceKernelDcacheWritebackInvalidateRange(s32_tile_atlas(), S32_TILE_ATLAS_PAGE_BYTES * 16u);
 		return GAME_DATA_LOADED;
@@ -4329,6 +4569,9 @@ static game_data_result load_assets(const char *base, const char *saves, char *p
 
 int main(int argc, char **argv)
 {
+#ifdef __PSP__
+	psp_memory_start();
+#endif
 #ifndef __PSP__
 	SDL_AudioSpec wanted;
 #endif

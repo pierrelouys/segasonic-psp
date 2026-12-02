@@ -32,7 +32,8 @@ typedef enum s32_psp_texture_format
 enum
 {
     S32_PSP_TEXTURE_SWIZZLED = 1u << 0,
-    S32_PSP_TEXTURE_EXTERNAL = 1u << 1
+    S32_PSP_TEXTURE_EXTERNAL = 1u << 1,
+    S32_PSP_TEXTURE_SPRITES = 1u << 2    /* with EXTERNAL: the handle is an s32_video_gu_sprite_group */
 };
 
 typedef enum s32_psp_blend_mode

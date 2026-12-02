@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 #include "video.h"
+#include <psputils.h>
 #include "presentation.h"
 #include "s32/sprite_pager.h"
 #include "s32/video.h"
@@ -25,6 +26,8 @@ static void *draw_buffer_offset;
 static void *spare_buffer_offset;
 static void *pending_buffer_offset;
 static void *composition_target_offset;
+static void *sprite_buffer_offset;   /* the GE sprite buffer (PSM_8888) in VRAM */
+static int composition_width;
 static uint32_t pending_vblank_count;
 static bool pending_buffer_valid;
 static bool initialized;
@@ -220,9 +223,11 @@ int s32_psp_video_init(void)
     /* Keep the original mixer resolution in one native GE render target. This
        preserves its blend/order semantics and lets the GE scale exactly once. */
     composition_target_offset = guGetStaticVramBuffer(512, 256, GU_PSM_5650);
+    /* where the GE draws a frame's sprites before taking them out group by group */
+    sprite_buffer_offset = guGetStaticVramBuffer(512, 256, GU_PSM_8888);
     /* The first EDRAM allocation may legitimately have offset zero. Validate
        all subsequent offsets and ensure the four allocations are distinct. */
-    if (!frame_buffers[1] || !frame_buffers[2] || !composition_target_offset ||
+    if (!frame_buffers[1] || !frame_buffers[2] || !composition_target_offset || !sprite_buffer_offset ||
         frame_buffers[0] == frame_buffers[1] ||
         frame_buffers[0] == frame_buffers[2] ||
         frame_buffers[1] == frame_buffers[2] ||
@@ -240,7 +245,6 @@ int s32_psp_video_init(void)
     pending_buffer_offset = NULL;
     pending_vblank_count = 0;
     pending_buffer_valid = false;
-
     result = sceGuStart(GU_DIRECT, gu_list);
     if (result < 0)
     {
@@ -314,6 +318,7 @@ void s32_psp_video_shutdown(void)
     front_buffer_offset = draw_buffer_offset = spare_buffer_offset = NULL;
     pending_buffer_offset = NULL;
     composition_target_offset = NULL;
+    sprite_buffer_offset = NULL;
     pending_buffer_valid = false;
     pending_vblank_count = 0;
     last_vblank_count = 0;
@@ -403,6 +408,7 @@ bool s32_psp_video_begin_composition(int source_width, int picture_width)
         return false;
     if (sceGuStart(GU_DIRECT, gu_list) < 0)
         return false;
+    composition_width = source_width;
     sceGuDrawBufferList(GU_PSM_5650, composition_target_offset, 512);
     bound_abgr1555_pixels = NULL;
     sceGuClearColor(0xff000000u);
@@ -590,6 +596,238 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
         }
         run = end;
     }
+    return true;
+}
+
+typedef struct sprite_buffer_vertex
+{
+    uint16_t u, v;
+    int16_t x, y, z;
+} sprite_buffer_vertex;
+
+static uint32_t sprite_buffer_color(unsigned group, uint16_t value, bool shown)
+{
+    const unsigned r = value & 31u, g = (value >> 5) & 31u, b = (value >> 10) & 31u;
+    if (!shown)
+        return (group + 1u) << 24;
+    return ((group + 1u) << 24) | ((b << 3 | b >> 2) << 16) | ((g << 3 | g >> 2) << 8) | (r << 3 | r >> 2);
+}
+
+bool s32_psp_video_render_sprite_buffer(const void *description)
+{
+    const s32_video_gu_sprite_set *set = (const s32_video_gu_sprite_set *)description;
+    unsigned atlas_width, atlas_height, texture_width = 1, texture_height = 1;
+    sprite_buffer_vertex *vertices;
+    int texture_set = 0, clut_set = 0;
+    const s32_video_gu_sprite *last_texture = NULL, *last_clut = NULL;
+    int i;
+
+    if (!composition_active || !sprite_buffer_offset || !set)
+        return false;
+    if (set->count <= 0)
+        return true;
+    s32_sprite_atlas_size(&atlas_width, &atlas_height);
+    if (!atlas_width || !atlas_height)
+        return false;
+    while (texture_width < atlas_width) texture_width <<= 1;
+    while (texture_height < atlas_height) texture_height <<= 1;
+    vertices = (sprite_buffer_vertex *)sceGuGetMemory(sizeof(sprite_buffer_vertex) * 2u * (unsigned)set->count);
+    if (!vertices)
+        return false;
+    for (i = 0; i < set->count; i++)
+    {
+        const s32_video_gu_sprite *sprite = &set->sprites[i];
+
+        vertices[2 * i].u = sprite->u0;
+        vertices[2 * i].v = sprite->v0;
+        vertices[2 * i].x = sprite->x;
+        vertices[2 * i].y = sprite->y;
+        vertices[2 * i].z = 0;
+        vertices[2 * i + 1].u = sprite->u1;
+        vertices[2 * i + 1].v = sprite->v1;
+        vertices[2 * i + 1].x = (int16_t)(sprite->x + (int)sprite->w);
+        vertices[2 * i + 1].y = (int16_t)(sprite->y + (int)sprite->h);
+        vertices[2 * i + 1].z = 0;
+    }
+    if (set->ram_texture)
+        sceKernelDcacheWritebackRange(set->ram_texture, S32_VIDEO_GU_RAM_TEXTURE_WIDTH * S32_VIDEO_GU_RAM_TEXTURE_HEIGHT);
+
+    sceGuDrawBufferList(GU_PSM_8888, sprite_buffer_offset, 512);
+    sceGuDisable(GU_BLEND);
+    sceGuDisable(GU_STENCIL_TEST);
+    sceGuPixelMask(0);
+    sceGuScissor(0, 0, composition_width, 224);
+    sceGuClearColor(0);
+    sceGuClear(GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT);
+    sceGuEnable(GU_ALPHA_TEST);
+    sceGuAlphaFunc(GU_GREATER, 0, 0xff);
+    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+    bound_abgr1555_pixels = NULL;
+    i = 0;
+    while (i < set->count)
+    {
+        const s32_video_gu_sprite *first = &set->sprites[i];
+        const bool ram = first->page == S32_VIDEO_GU_RAM_PAGE;
+        const uint8_t *data = ram ? set->ram_texture : s32_sprite_atlas_data(first->page, first->opaque != 0);
+        int j = i + 1;
+
+        while (j < set->count && set->sprites[j].page == first->page &&
+            set->sprites[j].bits8 == first->bits8 && set->sprites[j].color == first->color &&
+            set->sprites[j].opaque == first->opaque && set->sprites[j].shadow == first->shadow &&
+            set->sprites[j].table == first->table && set->sprites[j].group == first->group)
+            j++;
+        if (data)
+        {
+            const bool t8 = first->bits8 != 0 || ram;
+            const unsigned entries = t8 ? 256u : 16u;
+
+            if (!texture_set || last_texture->page != first->page || last_texture->bits8 != first->bits8 ||
+                last_texture->opaque != first->opaque)
+            {
+                sceGuTexMode(t8 ? GU_PSM_T8 : GU_PSM_T4, 0, 0, GU_TRUE);
+                if (ram)
+                    sceGuTexImage(0, S32_VIDEO_GU_RAM_TEXTURE_WIDTH, S32_VIDEO_GU_RAM_TEXTURE_HEIGHT,
+                        S32_VIDEO_GU_RAM_TEXTURE_WIDTH, data);
+                else
+                    sceGuTexImage(0, (int)texture_width, (int)texture_height, (int)atlas_width, data);
+                texture_set = 1;
+                last_texture = first;
+            }
+            if (!clut_set || last_clut->color != first->color || last_clut->bits8 != first->bits8 ||
+                last_clut->shadow != first->shadow || last_clut->table != first->table ||
+                last_clut->opaque != first->opaque || last_clut->group != first->group ||
+                (last_clut->page == S32_VIDEO_GU_RAM_PAGE) != ram)
+            {
+                uint8_t *raw = (uint8_t *)sceGuGetMemory(entries * sizeof(uint32_t) + 16u);
+                uint32_t *clut;
+                const unsigned pen_count = first->bits8 ? 256u : 16u;
+                const uint16_t *table = first->table != 0xffffu ? set->tables[first->table] : NULL;
+                const uint16_t *lut = set->luts[first->group & 15u];
+
+                if (!raw)
+                    break;
+                clut = (uint32_t *)(((uintptr_t)raw + 15u) & ~(uintptr_t)15u);
+                for (unsigned pen = 0; pen < entries; pen++)
+                {
+                    uint32_t value = 0;
+
+                    if (pen < pen_count)
+                    {
+                        if (!table)
+                        {
+                            if (pen != 0)
+                                value = first->shadow ? 0xff000000u : sprite_buffer_color(first->group,
+                                    lut ? lut[((unsigned)first->color | pen) & set->sprite_bits] : 0, lut != NULL);
+                        }
+                        else if (pen != 0 || first->opaque)
+                        {
+                            const unsigned pixel = first->bits8 ? (table[pen >> 4] | (pen & 0x0fu)) : table[pen];
+                            if ((pixel & table[16]) != table[16])
+                            {
+                                if (first->shadow)
+                                    value = 0xff000000u;
+                                else if (((pixel >> set->shift) & set->mask) == first->group)
+                                    value = sprite_buffer_color(first->group,
+                                        lut ? lut[pixel & set->sprite_bits] : 0, lut != NULL);
+                            }
+                        }
+                    }
+                    clut[pen] = value;
+                }
+                sceGuClutMode(GU_PSM_8888, 0, entries - 1u, 0);
+                sceGuClutLoad((int)(entries / 8u), clut);
+                clut_set = 1;
+                last_clut = first;
+            }
+            if (first->shadow)
+            {
+                /* a shadow turns what the buffer holds into a shadow: its alpha is inverted, once, and its color left */
+                sceGuEnable(GU_STENCIL_TEST);
+                sceGuStencilFunc(GU_EQUAL, 0, 0x80);
+                sceGuStencilOp(GU_KEEP, GU_KEEP, GU_INVERT);
+                sceGuPixelMask(0x00ffffffu);
+            }
+            else
+            {
+                /* the group goes into the buffer's alpha through the stencil, not through the fragment's alpha */
+                sceGuEnable(GU_STENCIL_TEST);
+                sceGuStencilFunc(GU_ALWAYS, (int)first->group + 1, 0xff);
+                sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE);
+                sceGuPixelMask(0);
+            }
+            sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D,
+                2 * (j - i), NULL, vertices + 2 * i);
+        }
+        i = j;
+    }
+    sceGuDisable(GU_STENCIL_TEST);
+    sceGuPixelMask(0);
+    sceGuDisable(GU_ALPHA_TEST);
+    /* back to the composition target, as begin_composition left it */
+    sceGuDrawBufferList(GU_PSM_5650, composition_target_offset, 512);
+    sceGuScissor(0, 0, composition_width, 224);
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    sceGuTexFlush();
+    sceGuTexSync();
+    return true;
+}
+
+/* One group's pixels out of the sprite buffer: where the buffer's alpha is the group's, in its colors, or (a shadow)
+   half the brightness of what is underneath. */
+bool s32_psp_video_draw_sprites(const void *description, unsigned alpha)
+{
+    const s32_video_gu_sprite_pass *pass = (const s32_video_gu_sprite_pass *)description;
+    sprite_buffer_vertex *vertices;
+
+    (void)alpha;
+    if (!composition_active || !sprite_buffer_offset || !pass || pass->w <= 0 || pass->h <= 0)
+        return false;
+    vertices = (sprite_buffer_vertex *)sceGuGetMemory(sizeof(sprite_buffer_vertex) * 2u);
+    if (!vertices)
+        return false;
+    vertices[0].u = (uint16_t)pass->x;
+    vertices[0].v = (uint16_t)pass->y;
+    vertices[0].x = (int16_t)pass->x;
+    vertices[0].y = (int16_t)pass->y;
+    vertices[0].z = 0;
+    vertices[1].u = (uint16_t)(pass->x + pass->w);
+    vertices[1].v = (uint16_t)(pass->y + pass->h);
+    vertices[1].x = (int16_t)(pass->x + pass->w);
+    vertices[1].y = (int16_t)(pass->y + pass->h);
+    vertices[1].z = 0;
+    bound_abgr1555_pixels = NULL;
+    sceGuTexMode(GU_PSM_8888, 0, 0, GU_FALSE);
+    sceGuTexImage(0, 512, 256, 512, (uint8_t *)sceGeEdramGetAddr() + (uintptr_t)sprite_buffer_offset);
+    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+    sceGuEnable(GU_ALPHA_TEST);
+    if (!pass->shadow)
+    {
+        sceGuDisable(GU_BLEND);
+        sceGuAlphaFunc(GU_EQUAL, pass->alpha_a, 0xff);
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, NULL, vertices);
+    }
+    else
+    {
+        sceGuEnable(GU_BLEND);
+        sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0x000000, 0x808080);
+        sceGuAlphaFunc(GU_EQUAL, pass->alpha_a, 0xff);
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, NULL, vertices);
+        if (pass->alpha_b)
+        {
+            sceGuAlphaFunc(GU_EQUAL, pass->alpha_b, 0xff);
+            sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, NULL, vertices);
+        }
+    }
+    sceGuDisable(GU_ALPHA_TEST);
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     return true;
 }
 
@@ -818,5 +1056,7 @@ bool s32_psp_video_gpu_pending(void) { return false; }
 bool s32_psp_video_complete_pending(void) { return true; }
 void s32_psp_video_set_fps(unsigned fps) { (void)fps; }
 bool s32_psp_video_wait_for_vblank_if_early(void) { return false; }
+bool s32_psp_video_draw_sprites(const void *pass, unsigned alpha) { (void)pass; (void)alpha; return false; }
+bool s32_psp_video_render_sprite_buffer(const void *set) { (void)set; return false; }
 uint32_t s32_psp_video_vcount(void) { return 0; }
 #endif

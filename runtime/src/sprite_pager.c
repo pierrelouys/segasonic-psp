@@ -14,6 +14,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __PSP__
+#include <psputils.h>
+#endif
 
 #define PSP_TILE_COUNT 16384u
 #define PSP_TILE_BYTES 128u
@@ -182,8 +185,230 @@ static bool load_tiles(const char *directory)
 	return ok;
 }
 
+/* ---- sprite atlas pages the GE draws from ---- */
+/* The pages are swizzled, in main memory (s32_sprite_atlas_set_pool): the PSP reads swizzled textures from main memory
+   fast, and VRAM is too small to hold them. A page is cached in one of two forms: with the sprite chip's end codes
+   applied, or as stored for the sprites that draw 'opaque'. */
+#define S32_GE_SPRITE_SLOTS_MAX 32u
+#define S32_GE_SPRITE_SLOTS_MIN 4u
+
+static uint8_t *ge_pool;
+static size_t ge_pool_bytes;
+static uint8_t *ge_slot_data[S32_GE_SPRITE_SLOTS_MAX];
+static int32_t ge_slot_page[S32_GE_SPRITE_SLOTS_MAX];   /* page * 2 + opaque, or -1 */
+static uint32_t ge_slot_stamp[S32_GE_SPRITE_SLOTS_MAX];
+static unsigned ge_slot_count;
+static size_t ge_slot_bytes;
+static int16_t *ge_page_slot;       /* by page * 2 + opaque: the slot holding it, or -1 */
+
+static void release_ge_atlas(void)
+{
+	free(ge_page_slot);
+	ge_page_slot = NULL;
+	ge_slot_count = 0;
+}
+
+static void init_ge_atlas(void)
+{
+	unsigned slots;
+	release_ge_atlas();
+	if (!ge_pool || !atlas_page_count || atlas_page_count > 32767u || !sprite_frame_count)
+		return;
+	ge_slot_bytes = (((size_t)atlas_width * atlas_height) + 63u) & ~(size_t)63u;
+	slots = (unsigned)(ge_pool_bytes / ge_slot_bytes);
+	if (slots > S32_GE_SPRITE_SLOTS_MAX) slots = S32_GE_SPRITE_SLOTS_MAX;
+	if (slots < S32_GE_SPRITE_SLOTS_MIN)
+		return;
+	ge_page_slot = (int16_t *)malloc(sizeof(int16_t) * 2u * atlas_page_count);
+	if (!ge_page_slot)
+		return;
+	for (uint32_t i = 0; i < 2u * atlas_page_count; i++)
+		ge_page_slot[i] = -1;
+	for (unsigned i = 0; i < slots; i++)
+	{
+		ge_slot_data[i] = ge_pool + (size_t)i * ge_slot_bytes;
+		ge_slot_page[i] = -1;
+		ge_slot_stamp[i] = 0;
+	}
+	ge_slot_count = slots;
+}
+
+void s32_sprite_atlas_set_pool(void *memory, size_t bytes)
+{
+	uint8_t *aligned = (uint8_t *)(((uintptr_t)memory + 63u) & ~(uintptr_t)63u);
+	ge_pool = NULL;
+	ge_pool_bytes = 0;
+	if (memory && bytes > (size_t)(aligned - (uint8_t *)memory))
+	{
+		ge_pool = aligned;
+		ge_pool_bytes = bytes - (size_t)(aligned - (uint8_t *)memory);
+	}
+	init_ge_atlas();
+}
+
+static inline size_t ge_swizzled_offset(unsigned row_bytes, unsigned x_byte, unsigned y)
+{
+	return (size_t)(y >> 3) * row_bytes * 8u + (size_t)(x_byte >> 4) * 128u + (size_t)(y & 7u) * 16u + (x_byte & 15u);
+}
+
+/* The sprite chip's end codes, applied to the page itself: in each row, a word's first and last pen are transparent at
+   all ones, and a word whose last pen is all ones ends the row (what follows is not drawn). Words are 4 bytes, so one
+   never crosses a 16-byte block of the swizzled page. PSM_T4 holds the left pen of a pair in the low nibble. */
+static void ge_mask_frame(uint8_t *data, const sprite_frame *frame)
+{
+	const unsigned row_bytes = (unsigned)atlas_width * frame->bits / 8u;
+	const unsigned words = frame->width / (frame->bits == 4 ? 8u : 4u);
+	const unsigned first_byte = frame->bits == 4 ? frame->x / 2u : frame->x;
+
+	for (unsigned row = 0; row < frame->height; row++)
+	{
+		const unsigned y = frame->y + row;
+		for (unsigned w = 0; w < words; w++)
+		{
+			uint8_t *p = data + ge_swizzled_offset(row_bytes, first_byte + 4u * w, y);
+			bool ends;
+			if (frame->bits == 4)
+			{
+				if ((p[0] & 0x0fu) == 0x0fu) p[0] &= 0xf0u;
+				ends = (p[3] >> 4) == 0x0fu;
+				if (ends) p[3] &= 0x0fu;
+			}
+			else
+			{
+				if (p[0] == 0xffu) p[0] = 0;
+				ends = p[3] == 0xffu;
+				if (ends) p[3] = 0;
+			}
+			if (ends)
+			{
+				for (unsigned k = w + 1u; k < words; k++)
+				{
+					uint8_t *q = data + ge_swizzled_offset(row_bytes, first_byte + 4u * k, y);
+					q[0] = q[1] = q[2] = q[3] = 0;
+				}
+				break;
+			}
+		}
+	}
+}
+
+static bool ge_load_page(unsigned slot, uint32_t key)
+{
+	const uint16_t page = (uint16_t)(key >> 1);
+	const atlas_page_info *info = &atlas_pages[page];
+	uint8_t *data = ge_slot_data[slot];
+
+	if (!atlas_swizzled || info->size > ge_slot_bytes || fseek(sprites_file, (long)info->offset, SEEK_SET) != 0
+		|| fread(atlas_swizzled, 1, info->size, sprites_file) != info->size)
+		return false;
+	if (!(key & 1u))
+		for (size_t i = 0; i < sprite_frame_count; i++)
+			if (sprite_frames[i].page == page)
+				ge_mask_frame(atlas_swizzled, &sprite_frames[i]);
+	memcpy(data, atlas_swizzled, info->size);
+#ifdef __PSP__
+	sceKernelDcacheWritebackRange(data, (unsigned int)info->size);
+#endif
+	return true;
+}
+
+bool s32_sprite_atlas_available(void)
+{
+	return ge_slot_count != 0 && sprites_file != NULL;
+}
+
+void s32_sprite_atlas_size(unsigned *width, unsigned *height)
+{
+	if (width) *width = atlas_width;
+	if (height) *height = atlas_height;
+}
+
+bool s32_sprite_atlas_find(uint32_t word, unsigned width_pixels, unsigned height, unsigned bits, s32_sprite_atlas_ref *out)
+{
+	size_t low = 0, high = sprite_frame_count;
+	const sprite_frame *frame;
+	unsigned per_row, row0;
+
+	if (!ge_slot_count)
+		return false;
+	while (low < high)    /* the last frame that starts at or before 'word' */
+	{
+		const size_t middle = low + (high - low) / 2;
+		if (sprite_frames[middle].word <= word)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	if (low == 0)
+		return false;
+	frame = &sprite_frames[low - 1];
+	if (frame->bits != bits || frame->width != width_pixels)
+		return false;
+	per_row = frame->width / (bits == 4 ? 8u : 4u);
+	if ((word - frame->word) % per_row)
+		return false;
+	row0 = (word - frame->word) / per_row;
+	if (row0 + height > frame->height)
+		return false;
+	out->page = frame->page;
+	out->x = frame->x;
+	out->y = (uint16_t)(frame->y + row0);
+	out->width = frame->width;
+	out->height = (uint16_t)height;
+	out->bits = frame->bits;
+	return true;
+}
+
+bool s32_sprite_atlas_pin(uint16_t page, bool opaque, uint32_t serial)
+{
+	const uint32_t key = (uint32_t)page * 2u + (opaque ? 1u : 0u);
+	int best = -1;
+	bool ok;
+
+	if (!ge_slot_count || page >= atlas_page_count)
+		return false;
+	if (ge_page_slot[key] >= 0)
+	{
+		ge_slot_stamp[ge_page_slot[key]] = serial;
+		return true;
+	}
+	for (unsigned i = 0; i < ge_slot_count; i++)
+	{
+		if (ge_slot_page[i] < 0)
+		{
+			best = (int)i;
+			break;
+		}
+		if (ge_slot_stamp[i] + 1u < serial && (best < 0 || ge_slot_stamp[i] < ge_slot_stamp[best]))
+			best = (int)i;
+	}
+	if (best < 0)
+		return false;
+	if (ge_slot_page[best] >= 0)
+		ge_page_slot[ge_slot_page[best]] = -1;
+	ge_slot_page[best] = -1;
+	s32_video_profile_mark(S32_VIDEO_PROFILE_SPRITE_PAGE_LOAD, true);
+	ok = ge_load_page((unsigned)best, key);
+	s32_video_profile_mark(S32_VIDEO_PROFILE_SPRITE_PAGE_LOAD, false);
+	if (!ok)
+		return false;
+	ge_slot_page[best] = (int32_t)key;
+	ge_page_slot[key] = (int16_t)best;
+	ge_slot_stamp[best] = serial;
+	return true;
+}
+
+const uint8_t *s32_sprite_atlas_data(uint16_t page, bool opaque)
+{
+	const uint32_t key = (uint32_t)page * 2u + (opaque ? 1u : 0u);
+	if (!ge_slot_count || page >= atlas_page_count || ge_page_slot[key] < 0)
+		return NULL;
+	return ge_slot_data[ge_page_slot[key]];
+}
+
 static void release_sprite_bundle(void)
 {
+	release_ge_atlas();
 	free(sprite_frames); sprite_frames = NULL; sprite_frame_count = 0;
 	free(atlas_pages); atlas_pages = NULL; atlas_page_count = 0;
 	free(atlas_swizzled); atlas_swizzled = NULL;
@@ -275,6 +500,7 @@ static bool open_sprite_bundle(const char *directory, FILE **file_out)
 	free(table);
 	atlas_page_count = pages;
 	sprite_frame_count = frames;
+	init_ge_atlas();
 	*file_out = input;
 	return true;
 fail:

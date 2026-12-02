@@ -212,6 +212,26 @@ static struct
 } video;
 
 #ifdef __PSP__
+/* Sprites for the GE: the list is first walked in collect mode, which records each plain sprite instead of drawing it;
+   if every sprite qualified the CPU's sprite buffer stays empty and the GE draws the records. */
+static bool native_sprites_enabled;
+static s32_video_gu_native_sprites native_lists[2];     /* by sprite buffer, like video.sprites */
+static bool native_valid[2];
+static bool sprite_cpu_dirty[2] = { true, true };       /* the CPU drew into the buffer since it was last erased */
+static bool native_collect;
+static int native_buffer;
+static uint8_t *native_ram_raw[2];                       /* malloc blocks behind native_lists[].ram_texture */
+static int native_ram_x, native_ram_y, native_ram_row;   /* shelf packing of this list's RAM sprites */
+static uint32_t native_serial;
+static s32_video_gu_native_sprites *native_target;
+
+void s32_video_set_native_sprites(bool enable)
+{
+	native_sprites_enabled = enable;
+}
+#endif
+
+#ifdef __PSP__
 /* A successful GU frame writes into persistent native layer buffers. Keeping
    eight full reference buffers in the PSP module's static data wastes 1.49 MiB of the
    small main-RAM heap on the normal path. Allocate only active software layers when
@@ -2747,6 +2767,12 @@ static void draw_sprite_row(const sprite_drawing *sprite, bool from_ram, uint32_
 /* A sprite entry (8 words): flags, source height and width, screen height (and bank bits), screen
    width, y, x, the graphics' offset in the bank, and the color. Hands back how many more entries it
    takes: an indirect table kept in the list takes two. */
+#ifdef __PSP__
+static void native_add(const sprite_drawing *sprite, bool from_ram, uint32_t bank, uint32_t address,
+	int source_width, int source_height, int width, int height, int end_pen,
+	bool flip_x, bool flip_y, int left, int top, const area *inside, const area *outside);
+#endif
+
 static int draw_sprite(uint32_t entry, int x_offset, int y_offset, const area *inside, const area *outside)
 {
 	static const uint16_t transparent_bits[4][4] = {
@@ -2840,6 +2866,10 @@ static int draw_sprite(uint32_t entry, int x_offset, int y_offset, const area *i
 		case 1: y -= height - 1; break;
 		default: break;
 	}
+#ifdef __PSP__
+	const int native_left = x;
+	const int native_top = y;
+#endif
 	if (flip_x)
 	{
 		x += width - 1;
@@ -2870,6 +2900,14 @@ static int draw_sprite(uint32_t entry, int x_offset, int y_offset, const area *i
 			return taken;
 	}
 
+#ifdef __PSP__
+	if (native_collect)
+	{
+		native_add(&sprite, from_ram, bank, address, source_width, source_height, width, height,
+			end_pen, flip_x, flip_y, native_left, native_top, inside, outside);
+		return taken;
+	}
+#endif
 	for (int row = y; row != y_end; row += y_delta)
 	{
 		if (row >= inside->top && row <= inside->bottom)
@@ -2933,6 +2971,8 @@ static void draw_sprite_list(void)
 		{
 			case 0:
 				number += 1 + draw_sprite(entry, x_offset, y_offset, &inside, &outside);
+#ifdef __PSP__
+#endif
 				break;
 			case 1:
 				if (bit(command, 12))
@@ -2987,6 +3027,31 @@ bool s32_video_picture_planned(void)
 	return plan_this;
 }
 
+#ifdef __PSP__
+static void draw_sprite_list_psp(int buffer)
+{
+	if (native_sprites_enabled && gu_compositor != NULL)
+	{
+		native_target = &native_lists[buffer];
+		native_target->count = 0;
+		native_target->table_count = 0;
+		native_target->has_ram = false;
+		native_target->ram_texture = native_ram_raw[buffer] ? (uint8_t *)(((uintptr_t)native_ram_raw[buffer] + 63u) & ~(uintptr_t)63u) : NULL;
+		native_buffer = buffer;
+		native_ram_x = native_ram_y = native_ram_row = 0;
+		native_serial++;
+		native_collect = true;
+		draw_sprite_list();
+		native_collect = false;
+		native_valid[buffer] = true;
+		return;
+	}
+	native_valid[buffer] = false;    /* the software mixer (console sheet) draws the sprite buffer */
+	sprite_cpu_dirty[buffer] = true;
+	draw_sprite_list();
+}
+#endif
+
 void s32_video_sprites(bool erase, bool draw)
 {
 	if (!plan_this && !plan_next)
@@ -2998,12 +3063,17 @@ void s32_video_sprites(bool erase, bool draw)
 #ifdef __PSP__
 		memset(video.sprite_left[video.shown_sprites], 0xff, sizeof(video.sprite_left[video.shown_sprites]));
 		memset(video.sprite_right[video.shown_sprites], 0, sizeof(video.sprite_right[video.shown_sprites]));
+		if (sprite_cpu_dirty[video.shown_sprites])
+		{
+			sprite_cpu_dirty[video.shown_sprites] = false;
 #endif
-
 		s32_video_profile_mark(S32_VIDEO_PROFILE_SPRITE_CLEAR, true);
 		for (size_t index = 0; index < (size_t)HEIGHT * WIDTH; index++)
 			shown[index] = 0xffff;
 		s32_video_profile_mark(S32_VIDEO_PROFILE_SPRITE_CLEAR, false);
+#ifdef __PSP__
+		}
+#endif
 	}
 	if (draw)
 	{
@@ -3011,7 +3081,11 @@ void s32_video_sprites(bool erase, bool draw)
 		if (plan_next)
 		{
 			s32_video_profile_mark(S32_VIDEO_PROFILE_SPRITE_DRAW, true);
+#ifdef __PSP__
+			draw_sprite_list_psp(video.shown_sprites ^ 1);
+#else
 			draw_sprite_list();
+#endif
 			s32_video_profile_mark(S32_VIDEO_PROFILE_SPRITE_DRAW, false);
 		}
 	}
@@ -3058,6 +3132,211 @@ static const sprite_grouping groupings[16] = {
 	{ 14, 0x01, 0x00 }, { 13, 0x03, 0x00 }, { 12, 0x07, 0x00 }, { 11, 0x0f, 0x00 },
 	{ 13, 0x01, 0x00 }, { 12, 0x03, 0x00 }, { 11, 0x07, 0x00 }, { 10, 0x0f, 0x00 }
 };
+
+#ifdef __PSP__
+static void native_emit(const s32_video_gu_sprite *base, const s32_sprite_atlas_ref *ref, int left, int top,
+	int width, int height, int src_width, int src_height, bool flip_x, bool flip_y, int l, int r, int t, int b)
+{
+	s32_video_gu_native_sprites *const list = native_target;
+	s32_video_gu_sprite *out;
+	int a0, a1, c0, c1;
+
+	if (l > r || t > b || list->count >= S32_VIDEO_GU_SPRITE_MAX)
+		return;
+	out = &list->sprites[list->count++];
+	*out = *base;
+	out->x = (int16_t)l;
+	out->y = (int16_t)t;
+	out->w = (uint16_t)(r - l + 1);
+	out->h = (uint16_t)(b - t + 1);
+	/* destination pixel edges, in source texels (1:1 unless the sprite is zoomed) */
+	a0 = (int)(((int64_t)(l - left) * src_width) / width);
+	a1 = (int)(((int64_t)(r + 1 - left) * src_width) / width);
+	c0 = (int)(((int64_t)(t - top) * src_height) / height);
+	c1 = (int)(((int64_t)(b + 1 - top) * src_height) / height);
+	if (!flip_x) { out->u0 = (uint16_t)(ref->x + a0); out->u1 = (uint16_t)(ref->x + a1); }
+	else         { out->u0 = (uint16_t)(ref->x + src_width - a0); out->u1 = (uint16_t)(ref->x + src_width - a1); }
+	if (!flip_y) { out->v0 = (uint16_t)(ref->y + c0); out->v1 = (uint16_t)(ref->y + c1); }
+	else         { out->v0 = (uint16_t)(ref->y + src_height - c0); out->v1 = (uint16_t)(ref->y + src_height - c1); }
+}
+
+/* the quad, or around a clip hole: the part above, below, left and right of it */
+static void native_emit_clipped(const s32_video_gu_sprite *base, const s32_sprite_atlas_ref *ref, int left, int top,
+	int width, int height, int src_width, int src_height, bool flip_x, bool flip_y,
+	int l, int r, int t, int b, const area *outside)
+{
+	if (outside->left <= outside->right && outside->top <= outside->bottom &&
+		l <= outside->right && r >= outside->left && t <= outside->bottom && b >= outside->top)
+	{
+		const int mt = outside->top > t ? outside->top : t;
+		const int mb = outside->bottom < b ? outside->bottom : b;
+		native_emit(base, ref, left, top, width, height, src_width, src_height, flip_x, flip_y, l, r, t, outside->top - 1 < b ? outside->top - 1 : b);
+		native_emit(base, ref, left, top, width, height, src_width, src_height, flip_x, flip_y, l, r, outside->bottom + 1 > t ? outside->bottom + 1 : t, b);
+		native_emit(base, ref, left, top, width, height, src_width, src_height, flip_x, flip_y, l, outside->left - 1 < r ? outside->left - 1 : r, mt, mb);
+		native_emit(base, ref, left, top, width, height, src_width, src_height, flip_x, flip_y, outside->right + 1 > l ? outside->right + 1 : l, r, mt, mb);
+		return;
+	}
+	native_emit(base, ref, left, top, width, height, src_width, src_height, flip_x, flip_y, l, r, t, b);
+}
+
+static uint16_t native_table_index(s32_video_gu_native_sprites *list, const sprite_drawing *sprite)
+{
+	uint16_t entry[17];
+
+	memcpy(entry, sprite->table, sizeof(sprite->table));
+	entry[16] = sprite->transparent_bits;
+	for (int i = 0; i < list->table_count; i++)
+		if (memcmp(list->tables[i], entry, sizeof(entry)) == 0)
+			return (uint16_t)i;
+	if (list->table_count >= S32_VIDEO_GU_PEN_TABLES)
+		return 0xffffu;
+	memcpy(list->tables[list->table_count], entry, sizeof(entry));
+	return (uint16_t)list->table_count++;
+}
+
+/* A sprite whose graphics are in sprite RAM: its pens, end codes applied, go into a swizzled PSM_T8 texture of their
+   own (shelf packed, one per sprite list) that the GE draws from like an atlas page. */
+static bool native_ram_copy(const sprite_drawing *sprite, uint32_t address, int source_width, int source_height,
+	int end_pen, uint16_t *out_x, uint16_t *out_y)
+{
+	s32_video_gu_native_sprites *const list = native_target;
+	const unsigned pens = sprite->bits8 ? 4u : 8u;
+	const int src_width = source_width * (int)pens;
+	uint8_t *texture;
+
+	if (src_width > S32_VIDEO_GU_RAM_TEXTURE_WIDTH || source_height > S32_VIDEO_GU_RAM_TEXTURE_HEIGHT)
+		return false;
+	if (!list->ram_texture)
+	{
+		const size_t bytes = (size_t)S32_VIDEO_GU_RAM_TEXTURE_WIDTH * S32_VIDEO_GU_RAM_TEXTURE_HEIGHT;
+		if (!native_ram_raw[native_buffer])
+			native_ram_raw[native_buffer] = (uint8_t *)malloc(bytes + 64u);
+		if (!native_ram_raw[native_buffer])
+			return false;
+		list->ram_texture = (uint8_t *)(((uintptr_t)native_ram_raw[native_buffer] + 63u) & ~(uintptr_t)63u);
+	}
+	texture = list->ram_texture;
+	if (native_ram_x + src_width > S32_VIDEO_GU_RAM_TEXTURE_WIDTH)
+	{
+		native_ram_x = 0;
+		native_ram_y += native_ram_row;
+		native_ram_row = 0;
+	}
+	if (native_ram_y + source_height > S32_VIDEO_GU_RAM_TEXTURE_HEIGHT)
+		return false;
+	for (int row = 0; row < source_height; row++)
+	{
+		const unsigned y = (unsigned)(native_ram_y + row);
+		const uint32_t row_address = address + (uint32_t)row * (uint32_t)source_width;
+		bool ended = false;
+
+		for (int w = 0; w < source_width; w++)
+		{
+			const uint32_t word = big_endian_word(&s32_board.sprite_ram[(((row_address + (uint32_t)w) & 0xfffffu) & 0x7fffu) * 4]);
+			for (unsigned i = 0; i < pens; i++)
+			{
+				unsigned pen = sprite->bits8 ? (word >> (24u - 8u * i)) & 0xffu : (word >> (28u - 4u * i)) & 0x0fu;
+				const unsigned x = (unsigned)native_ram_x + (unsigned)w * pens + i;
+
+				if (ended)
+					pen = 0;
+				else if (end_pen != 0 && (i == 0 || i == pens - 1u) && pen == (unsigned)end_pen)
+				{
+					if (i == pens - 1u)
+						ended = true;
+					pen = 0;
+				}
+				texture[(size_t)(y >> 3) * S32_VIDEO_GU_RAM_TEXTURE_WIDTH * 8u + (size_t)(x >> 4) * 128u + (size_t)(y & 7u) * 16u + (x & 15u)] = (uint8_t)pen;
+			}
+		}
+	}
+	*out_x = (uint16_t)native_ram_x;
+	*out_y = (uint16_t)native_ram_y;
+	native_ram_x += src_width;
+	if (source_height > native_ram_row)
+		native_ram_row = source_height;
+	list->has_ram = true;
+	return true;
+}
+
+/* Record one sprite for the GE instead of drawing it: direct, through a pen table, shadow, from the atlas or from
+   sprite RAM. A clip hole splits the quad around it. */
+static void native_add(const sprite_drawing *sprite, bool from_ram, uint32_t bank, uint32_t address,
+	int source_width, int source_height, int width, int height, int end_pen,
+	bool flip_x, bool flip_y, int left, int top, const area *inside, const area *outside)
+{
+	const unsigned pens = sprite->bits8 ? 4u : 8u;
+	const uint16_t sprite_control = mixer_register(0x4c);
+	const sprite_grouping grouping = groupings[sprite_control & 0x0fu];
+	const unsigned color = (unsigned)sprite->color & 0xffffu;
+	const int right = left + width - 1;
+	const int bottom = top + height - 1;
+	const int src_width = source_width * (int)pens;
+	s32_sprite_atlas_ref ref;
+	s32_video_gu_sprite base;
+	unsigned group_bits = 0;
+	int l, r, t, b;
+
+	if (sprite->shadow && !bit(sprite_control, 2))
+		return;
+	l = left > inside->left ? left : inside->left;
+	r = right < inside->right ? right : inside->right;
+	t = top > inside->top ? top : inside->top;
+	b = bottom < inside->bottom ? bottom : inside->bottom;
+	if (l > r || t > b)
+		return;
+	memset(&base, 0, sizeof(base));
+	base.table = 0xffffu;
+	if (from_ram)
+	{
+		if (!native_ram_copy(sprite, address, source_width, source_height, end_pen, &ref.x, &ref.y))
+			return;
+		ref.page = S32_VIDEO_GU_RAM_PAGE;
+	}
+	else
+	{
+		if (!s32_sprite_atlas_find(bank << 20 | (address & 0xfffffu), (unsigned)src_width,
+			(unsigned)source_height, sprite->bits8 ? 8u : 4u, &ref))
+			return;
+		if (!s32_sprite_atlas_pin(ref.page, end_pen == 0, native_serial))
+			return;
+	}
+	base.page = ref.page;
+	base.color = (uint16_t)color;
+	base.bits8 = sprite->bits8 ? 1 : 0;
+	base.opaque = end_pen == 0 ? 1 : 0;
+	base.shadow = sprite->shadow ? 1 : 0;
+	if (sprite->indirect)
+	{
+		base.table = native_table_index(native_target, sprite);
+		if (base.table == 0xffffu)
+			return;
+	}
+	if (sprite->shadow)
+		/* a shadow clears bit 15 of what is in the sprite buffer, which is 0xffff where nothing is: its group is that of 0x7fff */
+		group_bits = 1u << ((0x7fffu >> grouping.shift) & grouping.mask);
+	else if (!sprite->indirect)
+		group_bits = 1u << ((color >> grouping.shift) & grouping.mask);
+	else
+	{
+		/* the groups the table's colors belong to: one record for each */
+		const unsigned count = sprite->bits8 ? 256u : 16u;
+		for (unsigned pen = (end_pen != 0 ? 1u : 0u); pen < count; pen++)
+		{
+			const unsigned pixel = sprite->bits8 ? (sprite->table[pen >> 4] | (pen & 0x0fu)) : sprite->table[pen];
+			if ((pixel & sprite->transparent_bits) != sprite->transparent_bits)
+				group_bits |= 1u << ((pixel >> grouping.shift) & grouping.mask);
+		}
+	}
+	for (unsigned g = 0; g < 16; g++)
+		if (group_bits & (1u << g))
+		{
+			base.group = (uint8_t)g;
+			native_emit_clipped(&base, &ref, left, top, width, height, src_width, source_height, flip_x, flip_y,
+				l, r, t, b, outside);
+		}
+}
+#endif
 
 #ifdef __PSP__
 /* Inactive group LUTs can survive a mode switch. Invalidate those conservatively on
@@ -3824,6 +4103,7 @@ static void mix(int drawn)
 		gu_frame.surfaces = surfaces;
 		gu_frame.surface_count = surface_count;
 		gu_frame.layers_precolored = video.layers_precolored;
+		gu_frame.native_sprites = native_valid[video.shown_sprites] ? &native_lists[video.shown_sprites] : NULL;
 		if (gu_compositor(&gu_frame, gu_compositor_userdata))
 			return;
 	}
@@ -4360,6 +4640,11 @@ void s32_video_init(const uint8_t *tiles, size_t tiles_size, const uint8_t *spri
 	for (int i = 0; i < LAYERS; i++) { video.layers[i].pixels = video.layer_storage[i]; video.layers[i].stride = WIDTH; video.layers[i].output_lut = NULL; }
 #endif
 	memset(video.sprite_rows, 1, sizeof(video.sprite_rows));
+#ifdef __PSP__
+	native_valid[0] = native_valid[1] = false;
+	sprite_cpu_dirty[0] = sprite_cpu_dirty[1] = true;
+	native_collect = false;
+#endif
 #ifdef __PSP__
 	memset(video.sprite_left, 0xff, sizeof(video.sprite_left));
 	memset(video.sprite_right, 0, sizeof(video.sprite_right));

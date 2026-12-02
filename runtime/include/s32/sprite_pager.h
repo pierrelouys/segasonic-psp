@@ -54,6 +54,28 @@ const uint8_t *s32_tile_atlas(void);
 void s32_tile_row(uint32_t tile, unsigned y, uint8_t out[8]);
 bool s32_tile_blank(uint32_t tile);
 
+/* Sprite atlas pages the GE draws from directly (swizzled PSM_T4/PSM_T8, as sprites.bin stores them). A bounded set
+   of pages is kept resident, 64-byte aligned and written back from the data cache. Each page has its end codes already
+   applied (a row's first and last pen are transparent at all ones, and a row ends after a word whose last pen is all
+   ones), so a frame is one plain rectangle of the page. Pages are pinned for the sprite list 'serial' that uses them:
+   a page used by the list before it is never replaced (the GE may still be drawing it). */
+typedef struct
+{
+	uint16_t page;
+	uint16_t x, y;          /* the frame's top left in the page, texels */
+	uint16_t width, height; /* texels */
+	uint8_t bits;
+} s32_sprite_atlas_ref;
+/* Main memory for the resident pages. No pages without it. */
+void s32_sprite_atlas_set_pool(void *memory, size_t bytes);
+bool s32_sprite_atlas_available(void);
+void s32_sprite_atlas_size(unsigned *width, unsigned *height);
+/* Where the sprite starting at ROM word 'word', width_pixels x height at 'bits' a pen, sits in the atlas: inside one
+   frame, from a whole row of it */
+bool s32_sprite_atlas_find(uint32_t word, unsigned width_pixels, unsigned height, unsigned bits, s32_sprite_atlas_ref *out);
+bool s32_sprite_atlas_pin(uint16_t page, bool opaque, uint32_t serial);
+const uint8_t *s32_sprite_atlas_data(uint16_t page, bool opaque);    /* NULL when the page is not resident */
+
 #ifdef __cplusplus
 }
 #endif

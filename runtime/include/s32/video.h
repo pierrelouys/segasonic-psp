@@ -96,6 +96,66 @@ typedef struct s32_video_gu_surface
 	const s32_video_gu_tile_layer *tile_layer; /* NULL, or the GE draws this layer itself (pixels is then NULL) */
 } s32_video_gu_surface;
 
+/* Sprites the GE draws itself from the sprite atlas pages (s32_sprite_atlas_*): one textured quad each, in the
+   sprite list's order. Zoom is the quad's size, flips its texel order, a clip hole splits the quad. */
+#define S32_VIDEO_GU_SPRITE_MAX 512
+typedef struct s32_video_gu_sprite
+{
+	int16_t x, y;               /* the clipped quad's top left on screen */
+	uint16_t w, h;
+	uint16_t u0, v0, u1, v1;    /* atlas texels of the quad's corners; u0 > u1 or v0 > v1 when flipped */
+	uint16_t page;              /* atlas page */
+	uint16_t color;             /* 0x8000 | the sprite's color bits: the pixel token is color | pen */
+	uint8_t bits8;
+	uint8_t group;
+	uint8_t opaque;             /* no end codes: the page as stored */
+	uint8_t shadow;             /* draws as a shadow (half brightness) instead of in its colors */
+	uint16_t table;             /* index into the list's pen tables, or 0xffff for a direct sprite */
+} s32_video_gu_sprite;
+#define S32_VIDEO_GU_PEN_TABLES 64
+#define S32_VIDEO_GU_RAM_TEXTURE_WIDTH 512
+#define S32_VIDEO_GU_RAM_TEXTURE_HEIGHT 128
+#define S32_VIDEO_GU_RAM_PAGE 0xffffu    /* the 'page' of a sprite whose graphics were in sprite RAM */
+typedef struct s32_video_gu_native_sprites
+{
+	int count;
+	int table_count;
+	bool has_ram;
+	uint16_t tables[S32_VIDEO_GU_PEN_TABLES][17];   /* an indirect sprite's 16 table words, then its transparent bits */
+	uint8_t *ram_texture;       /* swizzled PSM_T8, WIDTH x HEIGHT: the graphics of sprites that came from sprite RAM */
+	s32_video_gu_sprite sprites[S32_VIDEO_GU_SPRITE_MAX];
+} s32_video_gu_native_sprites;
+/* The sprites of a frame, drawn by the GE into a sprite buffer in the list's order, as the sprite chip writes its
+   buffer: a later sprite replaces what an earlier one left, whatever the groups. Each pixel carries its group in its
+   alpha (group + 1); a shadow inverts that alpha. A pass then takes one group's pixels out of the buffer. */
+typedef struct s32_video_gu_sprite_set
+{
+	const s32_video_gu_sprite *sprites;
+	int count;
+	const uint16_t *luts[16];   /* by group: final colors by (token & sprite_bits); NULL: the group is not shown */
+	uint16_t sprite_bits;
+	unsigned shift, mask;
+	const uint16_t (*tables)[17];
+	const uint8_t *ram_texture;
+} s32_video_gu_sprite_set;
+typedef struct s32_video_gu_sprite_pass
+{
+	int x, y, w, h;             /* the part of the buffer that can hold the pixels */
+	unsigned alpha_a, alpha_b;  /* the alphas to draw (alpha_b 0: none) */
+	bool shadow;                /* darken what is underneath instead of drawing the colors */
+} s32_video_gu_sprite_pass;
+/* One priority group's sprites, ready to draw: the group's final colors by (token & sprite_bits) */
+typedef struct s32_video_gu_sprite_group
+{
+	const s32_video_gu_sprite *sprites;
+	int count;
+	const uint16_t *lut;
+	uint16_t sprite_bits;
+	unsigned shift, mask;       /* the pixel token's group bits */
+	const uint16_t (*tables)[17];
+	const uint8_t *ram_texture;
+} s32_video_gu_sprite_group;
+
 typedef struct s32_video_gu_frame
 {
 	int width, stride, left, right, top, bottom;
@@ -110,12 +170,15 @@ typedef struct s32_video_gu_frame
 	const s32_video_gu_surface *surfaces; /* bottom-to-top */
 	int surface_count;
 	bool layers_precolored; /* layer pixels already contain ABGR1555 and live in locked GE textures */
+	const s32_video_gu_native_sprites *native_sprites; /* NULL: the sprites are in the CPU's sprite buffer; else the GE draws these */
 } s32_video_gu_frame;
 typedef bool (*s32_video_gu_compositor)(const s32_video_gu_frame *frame, void *userdata);
 typedef bool (*s32_video_gu_layer_targets_lock)(uint16_t *pixels[8], int strides[8],
                                                 uint32_t layer_mask, void *userdata);
 typedef void (*s32_video_gu_layer_targets_unlock)(void *userdata);
 void s32_video_set_gu_compositor(s32_video_gu_compositor compositor, void *userdata);
+/* Let the sprite list be collected for the GE (see s32_video_gu_native_sprites) when the compositor is set */
+void s32_video_set_native_sprites(bool enable);
 void s32_video_set_gu_layer_targets(s32_video_gu_layer_targets_lock lock_targets,
                                     s32_video_gu_layer_targets_unlock unlock_targets,
                                     void *userdata);

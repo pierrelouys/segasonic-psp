@@ -27,7 +27,7 @@ static bool command_valid(const s32_psp_draw_command *command)
     if ((command->flags & S32_PSP_DRAW_CLIP) && !rect_valid(&command->clip)) return false;
     if (command->blend > S32_PSP_BLEND_SUBTRACT) return false;
     if (texture->format > S32_PSP_TEXTURE_RGBA8888) return false;
-    if (texture->flags & (uint8_t)~(S32_PSP_TEXTURE_SWIZZLED | S32_PSP_TEXTURE_EXTERNAL)) return false;
+    if (texture->flags & (uint8_t)~(S32_PSP_TEXTURE_SWIZZLED | S32_PSP_TEXTURE_EXTERNAL | S32_PSP_TEXTURE_SPRITES)) return false;
     if (!(texture->flags & S32_PSP_TEXTURE_EXTERNAL))
     {
         if (!texture->pixels || !texture->data_size || !texture->width || !texture->height ||
