@@ -45,6 +45,7 @@ port_settings settings = {
 	.continues = 3.0,
 #ifdef __PSP__
 	.fm_half_rate = true,
+	.wide = true,    /* the PSP's screen is 16:9: segasonic.ini is created with wide = yes */
 #endif
 };
 

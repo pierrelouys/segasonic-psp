@@ -31,13 +31,29 @@ void s32_log(const char *format, ...)
 	s32_board.log(message);
 }
 
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+/* Every caller passes an even offset into a 4-byte-aligned RAM array: one halfword access instead of two bytes. */
+typedef uint16_t __attribute__((may_alias)) word16_alias;
+#endif
+
 static inline uint16_t load16(const uint8_t *source)
 {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	return *(const word16_alias *)source;
+#else
 	return (uint16_t)(source[0] | (source[1] << 8));
+#endif
 }
 
 static inline void store16(uint8_t *dest, uint16_t data, uint16_t mask)
 {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	if (mask == 0xffff)
+	{
+		*(word16_alias *)dest = data;
+		return;
+	}
+#endif
 	if (mask & 0x00ff)
 		dest[0] = (uint8_t)data;
 	if (mask & 0xff00)

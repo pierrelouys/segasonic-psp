@@ -6,6 +6,7 @@
 #include "s32/video.h"
 
 #include <stdio.h>
+#include <string.h>
 
 #ifdef __PSP__
 #include <pspdisplay.h>
@@ -115,6 +116,23 @@ static void *other_free_buffer(void *front, void *draw)
    and display-list memory must not be touched until s32_psp_video_complete_pending(). */
 static bool gpu_pending;
 
+static s32_psp_ge_stats ge_stats;
+static s32_psp_ge_stats frame_start_stats;    /* the counters when the frame in flight began */
+static struct
+{
+    uint64_t tile_quads, tile_px, sbuf_quads, sbuf_batches, sbuf_px, group_px;
+} frame_in_flight;
+static uint64_t finish_time_us;
+#define GE_NOW() ((uint64_t)sceKernelGetSystemTimeWide())
+
+void s32_psp_video_ge_stats_read_reset(s32_psp_ge_stats *out)
+{
+    if (out)
+        *out = ge_stats;
+    memset(&ge_stats, 0, sizeof(ge_stats));
+    memset(&frame_start_stats, 0, sizeof(frame_start_stats));
+}
+
 /* Queue the completed buffer for the next VBlank and choose a safe target for
    the next frame. With three buffers, we can render while the current front
    buffer is scanned out and a newer frame is pending. If a VBlank races the
@@ -193,6 +211,13 @@ static bool finish_list_async(void)
     if (sceGuFinish() < 0)
         return false;
     gpu_pending = true;
+    finish_time_us = GE_NOW();
+    frame_in_flight.tile_quads = ge_stats.tile_quads - frame_start_stats.tile_quads;
+    frame_in_flight.tile_px = ge_stats.tile_pixels - frame_start_stats.tile_pixels;
+    frame_in_flight.sbuf_quads = ge_stats.sbuf_quads - frame_start_stats.sbuf_quads;
+    frame_in_flight.sbuf_batches = ge_stats.sbuf_batches - frame_start_stats.sbuf_batches;
+    frame_in_flight.sbuf_px = ge_stats.sbuf_pixels - frame_start_stats.sbuf_pixels;
+    frame_in_flight.group_px = ge_stats.group_pixels - frame_start_stats.group_pixels;
     return true;
 }
 
@@ -208,9 +233,40 @@ bool s32_psp_video_complete_pending(void)
     if (!gpu_pending)
         return true;
     gpu_pending = false;
-    if (sceGuSync(0, 0) < 0)
-        return false;
-    return schedule_completed_buffer();
+    {
+        const uint64_t t0 = GE_NOW();
+        uint64_t t1;
+        const int sync = sceGuSync(0, 0);
+        bool ok;
+
+        t1 = GE_NOW();
+        ge_stats.gpu_wait_us += t1 - t0;
+        ge_stats.waits++;
+        if (t1 - t0 > 1000u)
+            ge_stats.gpu_wait_long++;
+        ge_stats.overlap_us += t0 - finish_time_us;
+        ge_stats.latency_us += t1 - finish_time_us;
+        {
+            const uint64_t w = t1 - t0;
+
+            ge_stats.wait_hist[w < 1000u ? 0 : w < 3000u ? 1 : w < 6000u ? 2 : w < 10000u ? 3 : w < 16700u ? 4 : 5]++;
+            if (w > ge_stats.worst_wait_us)
+            {
+                ge_stats.worst_wait_us = w;
+                ge_stats.worst_tile_quads = frame_in_flight.tile_quads;
+                ge_stats.worst_tile_px = frame_in_flight.tile_px;
+                ge_stats.worst_sbuf_quads = frame_in_flight.sbuf_quads;
+                ge_stats.worst_sbuf_batches = frame_in_flight.sbuf_batches;
+                ge_stats.worst_sbuf_px = frame_in_flight.sbuf_px;
+                ge_stats.worst_group_px = frame_in_flight.group_px;
+            }
+        }
+        if (sync < 0)
+            return false;
+        ok = schedule_completed_buffer();
+        ge_stats.scanout_us += GE_NOW() - t1;
+        return ok;
+    }
 }
 
 int s32_psp_video_init(void)
@@ -440,11 +496,14 @@ bool s32_psp_video_begin_composition(int source_width, int picture_width)
         failure_stage = "previous frame's list";
         return false;
     }
+    const uint64_t begin_t0 = GE_NOW();
     if (sceGuStart(GU_DIRECT, gu_list) < 0)
     {
         failure_stage = "list start";
         return false;
     }
+    ge_stats.frames++;
+    frame_start_stats = ge_stats;
     composition_width = source_width;
     sceGuDrawBufferList(GU_PSM_5650, composition_target_offset, 512);
     bound_abgr1555_pixels = NULL;
@@ -458,6 +517,7 @@ bool s32_psp_video_begin_composition(int source_width, int picture_width)
     sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
     sceGuEnable(GU_TEXTURE_2D);
     composition_active = true;
+    ge_stats.begin_us += GE_NOW() - begin_t0;
     return true;
 }
 
@@ -561,6 +621,8 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
     const s32_video_gu_tile_layer *layer = (const s32_video_gu_tile_layer *)description;
     int run = 0;
     int clip = 0;
+    int bound_page = -1;
+    uint8_t clut_slot = 0;
     const int clip_passes = layer ? (layer->clip_count > 0 ? layer->clip_count : 1) : 0;
 
     if (!composition_active || !layer || !layer->lut || !layer->atlas || !layer->runs ||
@@ -569,7 +631,20 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
         return false;
     if (layer->run_count == 0)
         return true;
+    const uint64_t tile_t0 = GE_NOW();
+    const bool opaque_layer = alpha >= 255u;
     bound_abgr1555_pixels = NULL;    /* the texture state is ours from here */
+    if (opaque_layer)
+    {
+        /* A full-strength layer only needs transparent texels rejected: the alpha test skips their framebuffer
+           read/modify/write, where blending would do all of it for every pixel of the layer. */
+        sceGuDisable(GU_BLEND);
+        sceGuEnable(GU_ALPHA_TEST);
+        sceGuAlphaFunc(GU_GREATER, 0, 0xff);
+        ge_stats.tile_opaque_layers++;
+    }
+    else
+        ge_stats.tile_blended_layers++;
     sceGuTexMode(GU_PSM_T4, 0, 0, GU_TRUE);
     sceGuTexFilter(GU_NEAREST, GU_NEAREST);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
@@ -581,6 +656,7 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
     if (layer->clip_count > 0)
         sceGuScissor(layer->clip[clip].x0, layer->clip[clip].y0, layer->clip[clip].x1, layer->clip[clip].y1);
     run = 0;
+    bound_page = -1;
     while (run < layer->run_count)
     {
         /* the runs of the next (up to) 16 colors share one palette */
@@ -612,7 +688,9 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
             end++;
         }
         sceGuClutMode(GU_PSM_5551, 0, 0x0f, 0);
+        clut_slot = 0;
         sceGuClutLoad(colors * 2, clut);    /* 8 entries a block: two blocks a color */
+        ge_stats.tile_clut_loads++;
         for (int i = run; i < end; i++)
         {
             const s32_video_gu_tile_run *item = &layer->runs[i];
@@ -623,10 +701,13 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
             vertices = (tile_vertex *)gu_alloc(sizeof(tile_vertex) * 2u * item->count);
             if (!vertices)
                 return false;
+            ge_stats.tile_runs++;
+            ge_stats.tile_quads += item->count;
             for (unsigned k = 0; k < item->count; k++)
             {
                 const s32_video_gu_tile *tile = &layer->tiles[item->first + k];
 
+                ge_stats.tile_pixels += (uint64_t)tile->w * (uint64_t)tile->h;
                 vertices[2 * k].u = tile->u0;
                 vertices[2 * k].v = tile->v0;
                 vertices[2 * k].x = tile->x;
@@ -638,8 +719,19 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
                 vertices[2 * k + 1].y = (int16_t)(tile->y + tile->h);
                 vertices[2 * k + 1].z = 0;
             }
-            sceGuClutMode(GU_PSM_5551, 0, 0x0f, slots[i - run]);
-            sceGuTexImage(0, 512, 512, 512, layer->atlas + (size_t)item->page * S32_TILE_ATLAS_PAGE_BYTES);
+            /* sceGuTexImage also flushes the GE's 8 KB texture cache, so a run on the page already bound keeps its
+               cached lines; the CLUT slot is only reprogrammed when it changes. */
+            if (slots[i - run] != clut_slot)
+            {
+                sceGuClutMode(GU_PSM_5551, 0, 0x0f, slots[i - run]);
+                clut_slot = slots[i - run];
+            }
+            if ((int)item->page != bound_page)
+            {
+                sceGuTexImage(0, 512, 512, 512, layer->atlas + (size_t)item->page * S32_TILE_ATLAS_PAGE_BYTES);
+                bound_page = (int)item->page;
+                ge_stats.tile_texbinds++;
+            }
             sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D,
                 (int)(2u * item->count), NULL, vertices);
         }
@@ -648,6 +740,13 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
     }
     if (layer->clip_count > 0)
         sceGuScissor(0, 0, composition_width, 224);
+    if (opaque_layer)
+    {
+        sceGuDisable(GU_ALPHA_TEST);
+        sceGuEnable(GU_BLEND);
+        sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+    }
+    ge_stats.tile_build_us += GE_NOW() - tile_t0;
     return true;
 }
 
@@ -665,8 +764,63 @@ static uint32_t sprite_buffer_color(unsigned group, uint16_t value, bool shown)
     return ((group + 1u) << 24) | ((b << 3 | b >> 2) << 16) | ((g << 3 | g >> 2) << 8) | (r << 3 | r >> 2);
 }
 
+static bool sprite_same_key(const s32_video_gu_sprite *a, const s32_video_gu_sprite *b)
+{
+    return a->page == b->page && a->bits8 == b->bits8 && a->color == b->color && a->opaque == b->opaque &&
+        a->shadow == b->shadow && a->table == b->table && a->group == b->group;
+}
+
+static bool sprite_overlap(const s32_video_gu_sprite *a, const s32_video_gu_sprite *b)
+{
+    return a->x < b->x + (int)b->w && b->x < a->x + (int)a->w &&
+        a->y < b->y + (int)b->h && b->y < a->y + (int)a->h;
+}
+
+/* Draw order only matters where sprites overlap. A sprite joins the earliest earlier batch of its own state that it can
+   reach without crossing a sprite it overlaps, so a frame needs fewer texture binds, CLUT loads and draw calls. */
+static int merge_sprite_batches(const s32_video_gu_sprite *in, int count, s32_video_gu_sprite *out)
+{
+    int run_end[S32_VIDEO_GU_SPRITE_MAX];
+    int runs = 0, total = 0;
+
+    for (int n = 0; n < count; n++)
+    {
+        const s32_video_gu_sprite *sprite = &in[n];
+        int target = -1;
+
+        for (int r = runs - 1; r >= 0; r--)
+        {
+            const int begin = r ? run_end[r - 1] : 0;
+
+            if (sprite_same_key(&out[begin], sprite))
+                target = r;
+            for (int k = begin; k < run_end[r]; k++)
+                if (sprite_overlap(&out[k], sprite))
+                    goto stop;
+        }
+stop:
+        if (target < 0)
+        {
+            out[total++] = *sprite;
+            run_end[runs++] = total;
+        }
+        else
+        {
+            const int at = run_end[target];
+
+            memmove(&out[at + 1], &out[at], (size_t)(total - at) * sizeof(*out));
+            out[at] = *sprite;
+            total++;
+            for (int r = target; r < runs; r++)
+                run_end[r]++;
+        }
+    }
+    return total;
+}
+
 bool s32_psp_video_render_sprite_buffer(const void *description)
 {
+    static s32_video_gu_sprite merged_sprites[S32_VIDEO_GU_SPRITE_MAX];
     const s32_video_gu_sprite_set *set = (const s32_video_gu_sprite_set *)description;
     unsigned atlas_width, atlas_height, texture_width = 1, texture_height = 1;
     sprite_buffer_vertex *vertices;
@@ -678,6 +832,19 @@ bool s32_psp_video_render_sprite_buffer(const void *description)
         return false;
     if (set->count <= 0)
         return true;
+    const uint64_t sbuf_t0 = GE_NOW();
+    const s32_video_gu_sprite *list = set->sprites;
+    if (set->count <= S32_VIDEO_GU_SPRITE_MAX && merge_sprite_batches(set->sprites, set->count, merged_sprites) == set->count)
+        list = merged_sprites;
+    for (int q = 0; q < set->count; q++)
+    {
+        if (q == 0 || !sprite_same_key(&set->sprites[q], &set->sprites[q - 1]))
+            ge_stats.batches_before_merge++;
+        if (set->sprites[q].shadow)
+            ge_stats.sbuf_shadow_quads++;
+        if (set->sprites[q].page == S32_VIDEO_GU_RAM_PAGE)
+            ge_stats.sbuf_ram_quads++;
+    }
     s32_sprite_atlas_size(&atlas_width, &atlas_height);
     if (!atlas_width || !atlas_height)
     {
@@ -691,7 +858,7 @@ bool s32_psp_video_render_sprite_buffer(const void *description)
         return false;
     for (i = 0; i < set->count; i++)
     {
-        const s32_video_gu_sprite *sprite = &set->sprites[i];
+        const s32_video_gu_sprite *sprite = &list[i];
 
         vertices[2 * i].u = sprite->u0;
         vertices[2 * i].v = sprite->v0;
@@ -723,15 +890,15 @@ bool s32_psp_video_render_sprite_buffer(const void *description)
     i = 0;
     while (i < set->count)
     {
-        const s32_video_gu_sprite *first = &set->sprites[i];
+        const s32_video_gu_sprite *first = &list[i];
         const bool ram = first->page == S32_VIDEO_GU_RAM_PAGE;
         const uint8_t *data = ram ? set->ram_texture : s32_sprite_atlas_data(first->page, first->opaque != 0);
         int j = i + 1;
 
-        while (j < set->count && set->sprites[j].page == first->page &&
-            set->sprites[j].bits8 == first->bits8 && set->sprites[j].color == first->color &&
-            set->sprites[j].opaque == first->opaque && set->sprites[j].shadow == first->shadow &&
-            set->sprites[j].table == first->table && set->sprites[j].group == first->group)
+        while (j < set->count && list[j].page == first->page &&
+            list[j].bits8 == first->bits8 && list[j].color == first->color &&
+            list[j].opaque == first->opaque && list[j].shadow == first->shadow &&
+            list[j].table == first->table && list[j].group == first->group)
             j++;
         if (data)
         {
@@ -742,6 +909,7 @@ bool s32_psp_video_render_sprite_buffer(const void *description)
                 last_texture->opaque != first->opaque)
             {
                 sceGuTexMode(t8 ? GU_PSM_T8 : GU_PSM_T4, 0, 0, GU_TRUE);
+                ge_stats.sbuf_texbinds++;
                 if (ram)
                     sceGuTexImage(0, S32_VIDEO_GU_RAM_TEXTURE_WIDTH, S32_VIDEO_GU_RAM_TEXTURE_HEIGHT,
                         S32_VIDEO_GU_RAM_TEXTURE_WIDTH, data);
@@ -793,6 +961,8 @@ bool s32_psp_video_render_sprite_buffer(const void *description)
                 }
                 sceGuClutMode(GU_PSM_8888, 0, entries - 1u, 0);
                 sceGuClutLoad((int)(entries / 8u), clut);
+                ge_stats.sbuf_clut_loads++;
+                ge_stats.sbuf_clut_entries += entries;
                 clut_set = 1;
                 last_clut = first;
             }
@@ -814,6 +984,10 @@ bool s32_psp_video_render_sprite_buffer(const void *description)
             }
             sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D,
                 2 * (j - i), NULL, vertices + 2 * i);
+            ge_stats.sbuf_batches++;
+            ge_stats.sbuf_quads += (uint64_t)(j - i);
+            for (int q = i; q < j; q++)
+                ge_stats.sbuf_pixels += (uint64_t)list[q].w * (uint64_t)list[q].h;
         }
         i = j;
     }
@@ -828,6 +1002,7 @@ bool s32_psp_video_render_sprite_buffer(const void *description)
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuTexFlush();
     sceGuTexSync();
+    ge_stats.sprite_build_us += GE_NOW() - sbuf_t0;
     return true;
 }
 
@@ -837,26 +1012,48 @@ bool s32_psp_video_draw_sprites(const void *description, unsigned alpha)
 {
     const s32_video_gu_sprite_pass *pass = (const s32_video_gu_sprite_pass *)description;
     sprite_buffer_vertex *vertices;
+    int draw_vertex_count = 2;
 
     (void)alpha;
+    const uint64_t group_t0 = GE_NOW();
     if (!composition_active || !sprite_buffer_offset || !pass || pass->w <= 0 || pass->h <= 0)
     {
         failure_stage = "sprite pass";
         return false;
     }
-    vertices = (sprite_buffer_vertex *)gu_alloc(sizeof(sprite_buffer_vertex) * 2u);
-    if (!vertices)
-        return false;
-    vertices[0].u = (uint16_t)pass->x;
-    vertices[0].v = (uint16_t)pass->y;
-    vertices[0].x = (int16_t)pass->x;
-    vertices[0].y = (int16_t)pass->y;
-    vertices[0].z = 0;
-    vertices[1].u = (uint16_t)(pass->x + pass->w);
-    vertices[1].v = (uint16_t)(pass->y + pass->h);
-    vertices[1].x = (int16_t)(pass->x + pass->w);
-    vertices[1].y = (int16_t)(pass->y + pass->h);
-    vertices[1].z = 0;
+    {
+        /* Only the rectangles that hold sprite quads are resolved, not the group's whole bounding box. The rectangles are
+           disjoint, so a shadow's half-brightness is applied once to each pixel. */
+        const int rect_count = pass->rect_count > 0 && pass->rect_count <= S32_VIDEO_GU_PASS_RECTS ? pass->rect_count : 1;
+        uint64_t covered = 0;
+
+        vertices = (sprite_buffer_vertex *)gu_alloc(sizeof(sprite_buffer_vertex) * 2u * (unsigned)rect_count);
+        if (!vertices)
+            return false;
+        for (int r = 0; r < rect_count; r++)
+        {
+            const int rx = pass->rect_count > 0 ? pass->rects[r].x : pass->x;
+            const int ry = pass->rect_count > 0 ? pass->rects[r].y : pass->y;
+            const int rw = pass->rect_count > 0 ? pass->rects[r].w : pass->w;
+            const int rh = pass->rect_count > 0 ? pass->rects[r].h : pass->h;
+
+            vertices[2 * r].u = (uint16_t)rx;
+            vertices[2 * r].v = (uint16_t)ry;
+            vertices[2 * r].x = (int16_t)rx;
+            vertices[2 * r].y = (int16_t)ry;
+            vertices[2 * r].z = 0;
+            vertices[2 * r + 1].u = (uint16_t)(rx + rw);
+            vertices[2 * r + 1].v = (uint16_t)(ry + rh);
+            vertices[2 * r + 1].x = (int16_t)(rx + rw);
+            vertices[2 * r + 1].y = (int16_t)(ry + rh);
+            vertices[2 * r + 1].z = 0;
+            covered += (uint64_t)rw * (uint64_t)rh;
+        }
+        ge_stats.group_rects += (uint64_t)rect_count;
+        ge_stats.group_pixels += covered;
+        ge_stats.group_bbox_pixels += (uint64_t)pass->w * (uint64_t)pass->h;
+        draw_vertex_count = 2 * rect_count;
+    }
     bound_abgr1555_pixels = NULL;
     sceGuTexMode(GU_PSM_8888, 0, 0, GU_FALSE);
     sceGuTexImage(0, 512, 256, 512, (uint8_t *)sceGeEdramGetAddr() + (uintptr_t)sprite_buffer_offset);
@@ -868,24 +1065,26 @@ bool s32_psp_video_draw_sprites(const void *description, unsigned alpha)
     {
         sceGuDisable(GU_BLEND);
         sceGuAlphaFunc(GU_EQUAL, pass->alpha_a, 0xff);
-        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, NULL, vertices);
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, draw_vertex_count, NULL, vertices);
     }
     else
     {
         sceGuEnable(GU_BLEND);
         sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0x000000, 0x808080);
         sceGuAlphaFunc(GU_EQUAL, pass->alpha_a, 0xff);
-        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, NULL, vertices);
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, draw_vertex_count, NULL, vertices);
         if (pass->alpha_b)
         {
             sceGuAlphaFunc(GU_EQUAL, pass->alpha_b, 0xff);
-            sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, NULL, vertices);
+            sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, draw_vertex_count, NULL, vertices);
         }
     }
     sceGuDisable(GU_ALPHA_TEST);
     sceGuEnable(GU_BLEND);
     sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    ge_stats.group_passes++;
+    ge_stats.group_pass_us += GE_NOW() - group_t0;
     return true;
 }
 
@@ -909,6 +1108,7 @@ static bool submit_composition_target(void)
 {
     s32_psp_textured_vertex *vertices;
     const void *target_pixels;
+    const uint64_t out_t0 = GE_NOW();
     sceGuDrawBufferList(GU_PSM_5650, draw_buffer_offset, S32_PSP_FRAMEBUFFER_STRIDE);
     sceGuScissor(0, 0, S32_PSP_SCREEN_WIDTH, S32_PSP_SCREEN_HEIGHT);
     sceGuClearColor(0xff000000u);
@@ -947,7 +1147,12 @@ static bool submit_composition_target(void)
     draw_fps_overlay();
     sceGuDisable(GU_TEXTURE_2D);
     /* Asynchronous: the caller runs other CPU work, then completes the frame. */
-    return finish_list_async();
+    {
+        const bool ok = finish_list_async();
+
+        ge_stats.output_us += GE_NOW() - out_t0;
+        return ok;
+    }
 }
 
 bool s32_psp_video_end_composition(void)
@@ -967,6 +1172,8 @@ bool s32_psp_video_present_cached_composition(int source_width, int picture_widt
         return false;
     if (sceGuStart(GU_DIRECT, gu_list) < 0)
         return false;
+    ge_stats.cached_frames++;
+    frame_start_stats = ge_stats;
     return submit_composition_target();
 }
 
@@ -1120,4 +1327,5 @@ bool s32_psp_video_wait_for_vblank_if_early(void) { return false; }
 bool s32_psp_video_draw_sprites(const void *pass, unsigned alpha) { (void)pass; (void)alpha; return false; }
 bool s32_psp_video_render_sprite_buffer(const void *set) { (void)set; return false; }
 uint32_t s32_psp_video_vcount(void) { return 0; }
+void s32_psp_video_ge_stats_read_reset(s32_psp_ge_stats *out) { if (out) memset(out, 0, sizeof(*out)); }
 #endif

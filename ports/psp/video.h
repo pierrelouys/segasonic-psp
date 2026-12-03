@@ -53,6 +53,34 @@ void s32_psp_video_set_fps(unsigned fps);
    before the next refresh. Late frames never incur an additional full VBlank wait. */
 bool s32_psp_video_wait_for_vblank_if_early(void);
 
+/* GE-path instrument buckets (microseconds are wall time inside the named stage; counts are per report window). */
+typedef struct s32_psp_ge_stats
+{
+    uint64_t gpu_wait_us;        /* sceGuSync for the previous frame's list: GE time not hidden behind CPU work */
+    uint64_t scanout_us;         /* SetFrameBuf / VBlank bookkeeping after the GE finished */
+    uint64_t begin_us;           /* list start + composition target clear */
+    uint64_t sprite_build_us;    /* CPU building the sprite-buffer pass (vertices, CLUTs, state) */
+    uint64_t tile_build_us;      /* CPU building the tile-layer passes */
+    uint64_t group_pass_us;      /* CPU building the sprite-group resolve passes */
+    uint64_t output_us;          /* output quad + HUD + finish */
+    uint64_t gpu_wait_long;      /* waits over 1 ms */
+    uint64_t waits;
+    uint64_t tile_quads, tile_runs, tile_clut_loads, tile_texbinds, tile_pixels;
+    uint64_t tile_opaque_layers, tile_blended_layers;
+    uint64_t sbuf_quads, sbuf_batches, sbuf_clut_loads, sbuf_clut_entries, sbuf_texbinds, sbuf_pixels;
+    uint64_t group_passes, group_pixels;
+    uint64_t group_rects, group_bbox_pixels;        /* resolve rectangles drawn, and what their bounding boxes would have covered */
+    uint64_t batches_before_merge, sbuf_shadow_quads, sbuf_ram_quads;
+    uint64_t overlap_us;         /* CPU time between sceGuFinish and the wait: GE work hidden behind the CPU */
+    uint64_t latency_us;         /* sceGuFinish to GE done, including the wait */
+    uint64_t wait_hist[6];       /* waits: <1, 1-3, 3-6, 6-10, 10-16.7, over 16.7 ms */
+    uint64_t cached_frames;      /* frames presented from the retained target (no layer or sprite draws) */
+    uint64_t worst_wait_us;      /* the slowest wait in the window, with what that frame drew */
+    uint64_t worst_tile_quads, worst_tile_px, worst_sbuf_quads, worst_sbuf_batches, worst_sbuf_px, worst_group_px;
+    uint64_t frames;
+} s32_psp_ge_stats;
+void s32_psp_video_ge_stats_read_reset(s32_psp_ge_stats *out);
+
 /* VBlank count is read from the display engine; the value wraps naturally. */
 uint32_t s32_psp_video_vcount(void);
 

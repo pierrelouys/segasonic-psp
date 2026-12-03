@@ -132,9 +132,9 @@ typedef struct s32_eeprom
 typedef struct s32_machine
 {
 	const uint8_t *program;                        /* V60 program image (2 MB), owned by the caller */
-	uint8_t work_ram[S32_WORK_RAM_SIZE];
-	uint8_t video_ram[S32_VIDEO_RAM_SIZE];          /* 16-bit words, little endian */
-	uint8_t sprite_ram[S32_SPRITE_RAM_SIZE];        /* 16-bit words, little endian */
+	uint8_t work_ram[S32_WORK_RAM_SIZE] __attribute__((aligned(4)));
+	uint8_t video_ram[S32_VIDEO_RAM_SIZE] __attribute__((aligned(4)));          /* 16-bit words, little endian */
+	uint8_t sprite_ram[S32_SPRITE_RAM_SIZE] __attribute__((aligned(4)));        /* 16-bit words, little endian */
 	uint16_t palette[S32_PALETTE_ENTRIES];          /* stored as xBBBBBGGGGGRRRRR */
 	uint16_t mixer[S32_MIXER_REGISTERS];
 	uint8_t shared_ram[S32_SHARED_RAM_SIZE];        /* shared with the Z80 sound CPU */

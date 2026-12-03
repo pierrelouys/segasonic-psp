@@ -283,6 +283,9 @@ static psp_gu_palette_cache psp_gu_palettes[PSP_GU_PALETTE_CACHE_COUNT];
 /* Native GU source textures persist across frames. Keep the previous palette-index rows
    so unchanged rows are not converted and uploaded again. This removes repeated CPU
    palette expansion while retaining the original compositor's persistent target path. */
+/* per-layer upload accounting: rows converted, skipped because unchanged, skipped because empty, time, uploads */
+static uint64_t psp_gu_layer_rows_converted[8], psp_gu_layer_rows_hash_skipped[8], psp_gu_layer_rows_empty_skipped[8];
+static uint64_t psp_gu_layer_index_ticks[8], psp_gu_layer_index_uploads[8];
 typedef struct psp_gu_layer_cache
 {
     bool key_valid;
@@ -294,6 +297,9 @@ typedef struct psp_gu_layer_cache
     int8_t offsets[3];
     int width, left, right, top, bottom;
     psp_gu_texture *texture;
+    uint8_t row_empty[S32_VIDEO_HEIGHT]; /* the texture's row holds no pixel (fully transparent) */
+    uint32_t row_hash[S32_VIDEO_HEIGHT]; /* the indices of the non-empty row the texture holds (valid where row_empty is 0) */
+    int band_top, band_bottom;           /* the rows that hold pixels (band_bottom < band_top: none) */
 } psp_gu_layer_cache;
 static psp_gu_layer_cache psp_gu_layers[8];
 static bool psp_gu_frame_ready;
@@ -1027,8 +1033,11 @@ static bool psp_gu_upload_layer_locked(const s32_video_gu_frame *frame,
     /* A palette/geometry change invalidates padded regions as well. A content-only
        update leaves the already-transparent area outside the viewport untouched. */
     if (key_changed || !cache->texture_valid)
+    {
         for (int y = 0; y < height; y++)
             memset(atlas + (size_t)y * pitch, 0, (size_t)pitch * sizeof(*atlas));
+        memset(cache->row_empty, 1, sizeof(cache->row_empty));
+    }
 
     for (int y = frame->top; y <= frame->bottom; y++)
     {
@@ -1040,6 +1049,61 @@ static bool psp_gu_upload_layer_locked(const s32_video_gu_frame *frame,
         uint16_t *out = atlas + (size_t)y * pitch;
         const uint16_t *in = surface->pixels + (size_t)y * frame->stride + frame->left;
         const int count = frame->right - frame->left + 1;
+        if (!backdrop)
+        {
+            /* A row with no pixel stays transparent: when the texture's row already is, nothing is converted,
+               written or flushed; when it just became so, it is cleared once. */
+            unsigned any = 0;
+            uint32_t row_hash = 2166136261u;
+            int x = 0;
+
+            for (; x + 3 < count; x += 4)
+            {
+                const unsigned a = in[x] & 0x1fffu, b = in[x + 1] & 0x1fffu, c = in[x + 2] & 0x1fffu, d = in[x + 3] & 0x1fffu;
+
+                any |= a | b | c | d;
+                row_hash = (row_hash ^ a) * 16777619u;
+                row_hash = (row_hash ^ b) * 16777619u;
+                row_hash = (row_hash ^ c) * 16777619u;
+                row_hash = (row_hash ^ d) * 16777619u;
+            }
+            for (; x < count; x++)
+            {
+                const unsigned a = in[x] & 0x1fffu;
+
+                any |= a;
+                row_hash = (row_hash ^ a) * 16777619u;
+            }
+            if (any != 0)
+            {
+                /* an unchanged row (same palette, same indices as the one the texture holds) is neither converted nor flushed */
+                if (!key_changed && !cache->row_empty[y] && cache->row_hash[y] == row_hash)
+                {
+                    psp_gu_layer_rows_skipped++;
+                    psp_gu_layer_rows_hash_skipped[index]++;
+                    continue;
+                }
+                cache->row_hash[y] = row_hash;
+                psp_gu_layer_rows_converted[index]++;
+            }
+            if (any == 0)
+            {
+                if (!key_changed && cache->row_empty[y])
+                {
+                    psp_gu_layer_rows_skipped++;
+                    psp_gu_layer_rows_empty_skipped[index]++;
+                    continue;
+                }
+                memset(out + frame->left, 0, (size_t)count * sizeof(*out));
+                cache->row_empty[y] = 1;
+                psp_gu_texture_mark_dirty_rect(psp_gu_layer_textures[index],
+                    key_changed ? 0 : frame->left, y,
+                    key_changed ? pitch - 1 : frame->right, y);
+                psp_gu_layer_rows_uploaded++;
+                continue;
+            }
+        }
+        cache->row_empty[y] = 0;
         if (backdrop)
         {
             const uint16_t color = lut[in[0] & 0x3fffu];
@@ -1071,6 +1135,15 @@ static bool psp_gu_upload_layer_locked(const s32_video_gu_frame *frame,
             key_changed ? 0 : frame->left, y,
             key_changed ? pitch - 1 : frame->right, y);
         psp_gu_layer_rows_uploaded++;
+    }
+    cache->band_top = frame->top;
+    cache->band_bottom = frame->bottom;
+    if (!backdrop)
+    {
+        while (cache->band_top <= cache->band_bottom && cache->row_empty[cache->band_top])
+            cache->band_top++;
+        while (cache->band_bottom >= cache->band_top && cache->row_empty[cache->band_bottom])
+            cache->band_bottom--;
     }
     cache->epoch = surface->palette_epoch;
     cache->content_epoch = surface->content_epoch;
@@ -1127,9 +1200,16 @@ static bool psp_gu_upload_layers(const s32_video_gu_frame *frame)
     for (int i = 0; i < frame->surface_count; i++)
     {
         const s32_video_gu_surface *surface = &frame->surfaces[i];
-        if (!surface->is_sprite && !surface->tile_layer && locked[surface->index] &&
-            !psp_gu_upload_layer_locked(frame, surface, layers[surface->index], pitches[surface->index]))
-            goto failed;
+        if (!surface->is_sprite && !surface->tile_layer && locked[surface->index])
+        {
+            const uint64_t layer_started = SDL_GetPerformanceCounter();
+            const bool layer_ok = psp_gu_upload_layer_locked(frame, surface, layers[surface->index], pitches[surface->index]);
+
+            psp_gu_layer_index_ticks[surface->index & 7] += SDL_GetPerformanceCounter() - layer_started;
+            psp_gu_layer_index_uploads[surface->index & 7]++;
+            if (!layer_ok)
+                goto failed;
+        }
     }
     for (int layer = 0; layer < PSP_GU_LAYER_TEXTURE_COUNT; layer++)
         if (locked[layer]) psp_gu_unlock_texture(psp_gu_layer_textures[layer]);
@@ -2097,6 +2177,53 @@ failed:
     return false;
 }
 
+static int64_t psp_gu_rect_area(const s32_video_gu_rect *r) { return (int64_t)r->w * (int64_t)r->h; }
+static bool psp_gu_rects_overlap(const s32_video_gu_rect *a, const s32_video_gu_rect *b)
+{
+    return a->x < b->x + b->w && b->x < a->x + a->w && a->y < b->y + b->h && b->y < a->y + a->h;
+}
+static s32_video_gu_rect psp_gu_rect_union(const s32_video_gu_rect *a, const s32_video_gu_rect *b)
+{
+    const int x0 = a->x < b->x ? a->x : b->x, y0 = a->y < b->y ? a->y : b->y;
+    const int x1 = a->x + a->w > b->x + b->w ? a->x + a->w : b->x + b->w;
+    const int y1 = a->y + a->h > b->y + b->h ? a->y + a->h : b->y + b->h;
+    return (s32_video_gu_rect){ x0, y0, x1 - x0, y1 - y0 };
+}
+/* Merges rectangles that overlap (so the result is disjoint) or that cost little extra area to join, then the cheapest
+   pairs until at most `max` remain; returns the count. */
+static int psp_gu_merge_rects(s32_video_gu_rect *r, int n, int max)
+{
+    for (;;)
+    {
+        int bi = -1, bj = -1;
+        int64_t best = 0;
+        bool free_merge = false;
+
+        for (int i = 0; i < n && !free_merge; i++)
+            for (int j = i + 1; j < n; j++)
+            {
+                const s32_video_gu_rect u = psp_gu_rect_union(&r[i], &r[j]);
+                const int64_t growth = psp_gu_rect_area(&u) - psp_gu_rect_area(&r[i]) - psp_gu_rect_area(&r[j]);
+
+                if (psp_gu_rects_overlap(&r[i], &r[j]) || psp_gu_rect_area(&u) * 4 <= (psp_gu_rect_area(&r[i]) + psp_gu_rect_area(&r[j])) * 5)
+                {
+                    bi = i; bj = j; free_merge = true;
+                    break;
+                }
+                if (bi < 0 || growth < best)
+                {
+                    bi = i; bj = j; best = growth;
+                }
+            }
+        if (!free_merge && n <= max)
+            return n;
+        if (bi < 0)
+            return n;
+        r[bi] = psp_gu_rect_union(&r[bi], &r[bj]);
+        r[bj] = r[--n];
+    }
+}
+
 /* Source-alpha blending reproduces the board's two-source blend when the
    layer mask admits every surface that can be below this layer. If a mask is
    selective, the destination may contain a surface the arcade mixer would
@@ -2153,6 +2280,30 @@ static bool psp_gu_prepare_native_sprites(const s32_video_gu_frame *frame)
             psp_gu_native_passes[g][0] = (s32_video_gu_sprite_pass){ box[g][0], box[g][1],
                 box[g][2] - box[g][0], box[g][3] - box[g][1], g + 1u, 0u, false };
             psp_gu_native_pass_used[g][0] = true;
+            {
+                /* the rectangles of this group's own sprites (a group with many keeps its bounding box) */
+                static s32_video_gu_rect group_rects[64];
+                int rect_count = 0;
+                bool too_many = false;
+
+                for (int i = 0; i < count && !too_many; i++)
+                {
+                    const s32_video_gu_sprite *sprite = &list->sprites[i];
+
+                    if (sprite->shadow || (unsigned)(sprite->group & 15u) != g)
+                        continue;
+                    if (rect_count >= 64)
+                        too_many = true;
+                    else
+                        group_rects[rect_count++] = (s32_video_gu_rect){ sprite->x, sprite->y, (int)sprite->w, (int)sprite->h };
+                }
+                if (!too_many && rect_count > 0)
+                {
+                    rect_count = psp_gu_merge_rects(group_rects, rect_count, S32_VIDEO_GU_PASS_RECTS);
+                    psp_gu_native_passes[g][0].rect_count = rect_count;
+                    memcpy(psp_gu_native_passes[g][0].rects, group_rects, (size_t)rect_count * sizeof(group_rects[0]));
+                }
+            }
         }
         if (has_shadow)
         {
@@ -2160,6 +2311,29 @@ static bool psp_gu_prepare_native_sprites(const s32_video_gu_frame *frame)
                 shadow_box[2] - shadow_box[0], shadow_box[3] - shadow_box[1],
                 254u - g, g == empty_group ? 255u : 0u, true };
             psp_gu_native_pass_used[g][1] = true;
+            {
+                static s32_video_gu_rect shadow_rects[64];
+                int rect_count = 0;
+                bool too_many = false;
+
+                for (int i = 0; i < count && !too_many; i++)
+                {
+                    const s32_video_gu_sprite *sprite = &list->sprites[i];
+
+                    if (!sprite->shadow)
+                        continue;
+                    if (rect_count >= 64)
+                        too_many = true;
+                    else
+                        shadow_rects[rect_count++] = (s32_video_gu_rect){ sprite->x, sprite->y, (int)sprite->w, (int)sprite->h };
+                }
+                if (!too_many && rect_count > 0)
+                {
+                    rect_count = psp_gu_merge_rects(shadow_rects, rect_count, S32_VIDEO_GU_PASS_RECTS);
+                    psp_gu_native_passes[g][1].rect_count = rect_count;
+                    memcpy(psp_gu_native_passes[g][1].rects, shadow_rects, (size_t)rect_count * sizeof(shadow_rects[0]));
+                }
+            }
         }
     }
     psp_gu_native_set.sprites = count ? list->sprites : NULL;
@@ -2616,6 +2790,18 @@ static bool psp_gu_compose(const s32_video_gu_frame *frame, void *userdata)
             destination.y = 0;
             destination.w = frame->width;
             destination.h = S32_VIDEO_HEIGHT;
+            {
+                /* only the band of rows that hold pixels is drawn; a layer with none is not drawn at all */
+                const psp_gu_layer_cache *band = &psp_gu_layers[surface->index];
+
+                if (band->key_valid && band->texture_valid)
+                {
+                    if (band->band_bottom < band->band_top)
+                        continue;
+                    source.y = destination.y = band->band_top;
+                    source.h = destination.h = band->band_bottom - band->band_top + 1;
+                }
+            }
         }
         {
             const Uint8 alpha = surface->is_sprite ? 255 : psp_gu_blend_alpha(frame, surface);
@@ -4172,6 +4358,52 @@ static void log_pace(bool frame_made)
                     1000.0 * (double)psp_gu_sprite_prepare_ticks / (double)frequency / frames,
                     1000.0 * (double)psp_gu_layer_upload_ticks / (double)frequency / frames,
                     1000.0 * (double)psp_gu_submit_ticks / (double)frequency / frames);
+                {
+                    s32_psp_ge_stats g;
+                    const double gf = frames > 0.0 ? frames : 1.0;
+                    const double cf = 1.0;
+                    (void)cf;
+                    s32_psp_video_ge_stats_read_reset(&g);
+                    const double n = g.frames ? (double)g.frames : 1.0;
+                    fprintf(stderr, "  GE buckets ms/emulated-frame: GPU wait (list not hidden by CPU work) %.2f; scanout schedule %.2f; begin+clear %.2f; sprite-buffer build %.2f; tile build %.2f; group-resolve build %.2f; output+HUD+finish %.2f\n",
+                        (double)g.gpu_wait_us / 1000.0 / gf, (double)g.scanout_us / 1000.0 / gf, (double)g.begin_us / 1000.0 / gf,
+                        (double)g.sprite_build_us / 1000.0 / gf, (double)g.tile_build_us / 1000.0 / gf,
+                        (double)g.group_pass_us / 1000.0 / gf, (double)g.output_us / 1000.0 / gf);
+                    fprintf(stderr, "  GE waits: %llu (%llu over 1 ms); mean wait %.2f ms\n",
+                        (unsigned long long)g.waits, (unsigned long long)g.gpu_wait_long,
+                        g.waits ? (double)g.gpu_wait_us / 1000.0 / (double)g.waits : 0.0);
+                    fprintf(stderr, "  GE tile layers/frame: %.1f opaque (alpha-test) + %.1f blended; runs %.1f; quads %.1f; texture binds %.1f; CLUT loads %.1f; texels %.0f\n",
+                        (double)g.tile_opaque_layers / n, (double)g.tile_blended_layers / n, (double)g.tile_runs / n,
+                        (double)g.tile_quads / n, (double)g.tile_texbinds / n, (double)g.tile_clut_loads / n, (double)g.tile_pixels / n);
+                    fprintf(stderr, "  GE sprite buffer/frame: batches %.1f; quads %.1f; texture binds %.1f; CLUT loads %.1f (%.0f entries); texels %.0f; resolve passes %.1f covering %.0f px\n",
+                        (double)g.sbuf_batches / n, (double)g.sbuf_quads / n, (double)g.sbuf_texbinds / n,
+                        (double)g.sbuf_clut_loads / n, (double)g.sbuf_clut_entries / n, (double)g.sbuf_pixels / n,
+                        (double)g.group_passes / n, (double)g.group_pixels / n);
+                    fprintf(stderr, "  GE resolve passes/frame: %.1f rectangles covering %.0f px (their bounding boxes would cover %.0f px)\n",
+                        (double)g.group_rects / n, (double)g.group_pixels / n, (double)g.group_bbox_pixels / n);
+                    fprintf(stderr, "  GE sprite batches/frame: %.1f in list order -> %.1f after merging; shadow quads %.1f; sprite-RAM quads %.1f\n",
+                        (double)g.batches_before_merge / n, (double)g.sbuf_batches / n, (double)g.sbuf_shadow_quads / n, (double)g.sbuf_ram_quads / n);
+                    fprintf(stderr, "  GE timeline ms/frame: CPU work hidden behind the GE %.2f; list finish to GE done %.2f; cached-target frames %llu; waits <1/1-3/3-6/6-10/10-16.7/>16.7 ms: %llu/%llu/%llu/%llu/%llu/%llu\n",
+                        (double)g.overlap_us / 1000.0 / (g.waits ? (double)g.waits : 1.0), (double)g.latency_us / 1000.0 / (g.waits ? (double)g.waits : 1.0),
+                        (unsigned long long)g.cached_frames,
+                        (unsigned long long)g.wait_hist[0], (unsigned long long)g.wait_hist[1], (unsigned long long)g.wait_hist[2],
+                        (unsigned long long)g.wait_hist[3], (unsigned long long)g.wait_hist[4], (unsigned long long)g.wait_hist[5]);
+                    fprintf(stderr, "  GE worst frame: wait %.2f ms with tile %llu quads/%llu px, sprite buffer %llu quads/%llu batches/%llu px, resolve %llu px\n",
+                        (double)g.worst_wait_us / 1000.0, (unsigned long long)g.worst_tile_quads, (unsigned long long)g.worst_tile_px,
+                        (unsigned long long)g.worst_sbuf_quads, (unsigned long long)g.worst_sbuf_batches,
+                        (unsigned long long)g.worst_sbuf_px, (unsigned long long)g.worst_group_px);
+                    for (int li = 0; li < 8; li++)
+                        if (psp_gu_layer_index_uploads[li])
+                            fprintf(stderr, "  CPU layer %d: %llu uploads; rows converted %llu, unchanged-skipped %llu, empty-skipped %llu; %.2f ms/emulated-frame\n", li,
+                                (unsigned long long)psp_gu_layer_index_uploads[li], (unsigned long long)psp_gu_layer_rows_converted[li],
+                                (unsigned long long)psp_gu_layer_rows_hash_skipped[li], (unsigned long long)psp_gu_layer_rows_empty_skipped[li],
+                                1000.0 * (double)psp_gu_layer_index_ticks[li] / (double)frequency / gf);
+                    memset(psp_gu_layer_rows_converted, 0, sizeof(psp_gu_layer_rows_converted));
+                    memset(psp_gu_layer_rows_hash_skipped, 0, sizeof(psp_gu_layer_rows_hash_skipped));
+                    memset(psp_gu_layer_rows_empty_skipped, 0, sizeof(psp_gu_layer_rows_empty_skipped));
+                    memset(psp_gu_layer_index_ticks, 0, sizeof(psp_gu_layer_index_ticks));
+                    memset(psp_gu_layer_index_uploads, 0, sizeof(psp_gu_layer_index_uploads));
+                }
                 fprintf(stderr, "  PSP draw queue: commands %llu; rejected %llu; batches %llu; texture/palette changes %llu/%llu; begin/submit/end failures %llu/%llu/%llu; high-water %u/%u\n",
                     (unsigned long long)psp_gu_draw_stats.commands,
                     (unsigned long long)psp_gu_draw_stats.rejected_commands,

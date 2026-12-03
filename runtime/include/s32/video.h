@@ -146,11 +146,18 @@ typedef struct s32_video_gu_sprite_set
 	const uint16_t (*tables)[17];
 	const uint8_t *ram_texture;
 } s32_video_gu_sprite_set;
+typedef struct s32_video_gu_rect
+{
+	int x, y, w, h;
+} s32_video_gu_rect;
+#define S32_VIDEO_GU_PASS_RECTS 8
 typedef struct s32_video_gu_sprite_pass
 {
-	int x, y, w, h;             /* the part of the buffer that can hold the pixels */
+	int x, y, w, h;             /* the part of the buffer that can hold the pixels (the bounding box) */
 	unsigned alpha_a, alpha_b;  /* the alphas to draw (alpha_b 0: none) */
 	bool shadow;                /* darken what is underneath instead of drawing the colors */
+	int rect_count;             /* disjoint rectangles that together cover the sprites' quads; 0: use x, y, w, h */
+	s32_video_gu_rect rects[S32_VIDEO_GU_PASS_RECTS];
 } s32_video_gu_sprite_pass;
 /* One priority group's sprites, ready to draw: the group's final colors by (token & sprite_bits) */
 typedef struct s32_video_gu_sprite_group

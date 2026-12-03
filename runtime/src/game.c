@@ -16,6 +16,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define PSW_IE        (1u << 18)    /* maskable interrupts enabled */
 #define PSW_IS        (1u << 28)    /* running on the interrupt stack */
@@ -137,8 +138,17 @@ uint8_t *ram_outside(uint32_t address)
 	exit(3);
 }
 
-GAME_NORETURN void rom_outside(uint32_t address)
+const uint8_t *rom_outside(uint32_t address)
 {
+	/* The I/O chip's window (0xC00000): a pointer the code left there reads the ports, as the bus would */
+	static uint8_t copy[8];
+
+	if ((address & 0xff0000) == 0xc00000)
+	{
+		for (uint32_t index = 0; index < 4; index++)
+			copy[index] = mem_read8(address + index);
+		return copy;
+	}
 	fprintf(stderr, "Program ROM read at %06X (frame %llu)\n", address & 0xffffff, (unsigned long long)frames);
 	print_recent_calls();
 	exit(3);
@@ -292,10 +302,70 @@ void move_bytes(uint32_t dest, uint32_t source, uint32_t count)
 	move_string(source, count, dest, count, 1, 0, 0, 0, &dest_end, &source_end);
 }
 
+/* Direct pointer for a halfword run inside one RAM/program region (NULL if it is anywhere else). */
+static uint8_t *move_region(uint32_t address, uint32_t bytes, bool writable)
+{
+	const uint32_t page = (address & 0xffffffu) >> 20;
+
+	if (writable)
+	{
+		if (page == 0x2 && (address & 0xffffu) + bytes <= 0xe5c0u)    /* stops short of the load-protection word */
+			return &s32_board.work_ram[address & 0xffffu];
+		if (page == 0x3 && (address & 0x1ffffu) + bytes <= S32_VIDEO_RAM_SIZE)
+			return &s32_board.video_ram[address & 0x1ffffu];
+		if (page == 0x4 && (address & 0x1ffffu) + bytes <= S32_SPRITE_RAM_SIZE)
+			return &s32_board.sprite_ram[address & 0x1ffffu];
+		return NULL;
+	}
+	if (page <= 0x1 && (address & 0x1fffffu) + bytes <= S32_PROGRAM_SIZE)
+		return (uint8_t *)&s32_board.program[address & 0x1fffffu];
+	if (page == 0x2 && (address & 0xffffu) + bytes <= S32_WORK_RAM_SIZE)
+		return &s32_board.work_ram[address & 0xffffu];
+	if (page == 0x3 && (address & 0x1ffffu) + bytes <= S32_VIDEO_RAM_SIZE)
+		return &s32_board.video_ram[address & 0x1ffffu];
+	if (page == 0x4 && (address & 0x1ffffu) + bytes <= S32_SPRITE_RAM_SIZE)
+		return &s32_board.sprite_ram[address & 0x1ffffu];
+	return NULL;
+}
+
 void move_halfwords(uint32_t dest, uint32_t source, uint32_t count)
 {
 	uint32_t dest_end, source_end;
 
+	if (((dest | source) & 1u) == 0u && count > 0 && count <= 0x10000u)
+	{
+		uint8_t *d_ptr = move_region(dest, count * 2u, true);
+		const uint8_t *s_ptr = d_ptr ? move_region(source, count * 2u, false) : NULL;
+
+		/* Only runs that cannot overlap (different arrays): the word-by-word order stays irrelevant. */
+		if (d_ptr && s_ptr && (d_ptr + count * 2u <= s_ptr || s_ptr + count * 2u <= d_ptr))
+		{
+			if (d_ptr >= s32_board.video_ram && d_ptr < s32_board.video_ram + S32_VIDEO_RAM_SIZE)
+			{
+				/* Video RAM: keep the layer caches told about each word that really changes. */
+				const uint32_t first = (uint32_t)(d_ptr - s32_board.video_ram) >> 1;
+
+				for (uint32_t index = 0; index < count; index++)
+				{
+					const uint16_t old_value = (uint16_t)(d_ptr[index * 2u] | (d_ptr[index * 2u + 1u] << 8));
+					const uint16_t new_value = (uint16_t)(s_ptr[index * 2u] | (s_ptr[index * 2u + 1u] << 8));
+
+					if (old_value != new_value)
+					{
+						d_ptr[index * 2u] = (uint8_t)new_value;
+						d_ptr[index * 2u + 1u] = (uint8_t)(new_value >> 8);
+#ifdef __PSP__
+						s32_video_vram_changed(first + index, old_value, new_value);
+#endif
+					}
+				}
+				(void)first;
+			}
+			else
+				memcpy(d_ptr, s_ptr, count * 2u);
+			return;
+		}
+	}
 	move_string(source, count, dest, count, 2, 0, 0, 0, &dest_end, &source_end);
 }
 

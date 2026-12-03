@@ -71,7 +71,7 @@ static inline uint8_t *ram(uint32_t address)
    maps it (the first 2 MB, and the first 1 MB again from 0xF00000). A pointer the code sets to the ROM
    can hold a work RAM address instead (a list the game was poked to read from RAM): the read goes there,
    as the bus would send it */
-GAME_NORETURN void rom_outside(uint32_t address);
+const uint8_t *rom_outside(uint32_t address);
 
 static inline const uint8_t *rom(uint32_t address)
 {
@@ -80,7 +80,7 @@ static inline const uint8_t *rom(uint32_t address)
 	if ((address & 0xffffff) < 0x200000)
 		return &s32_board.program[address & 0x1fffff];
 	if ((address & 0xf00000) != 0x200000)
-		rom_outside(address);
+		return rom_outside(address);
 	return ram(address);
 }
 
