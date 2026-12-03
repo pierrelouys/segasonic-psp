@@ -9,7 +9,7 @@
  *    license:BSD-3-Clause
  *    Uses third_party/me-core-mapper (the custom ME core, MIT: its LICENSE.md), which needs a custom firmware:
  *    it loads a small kernel module (kcall.prx, written beside EBOOT.PBP) and resets the ME to run
- *    meLibOnProcess below. See docs/FM_ON_ME.md for the design; the header says what the two halves are.
+ *    meLibOnProcess below. See README.md ("FM on the Media Engine") for the design; the header says what the two halves are.
  *
  *    What the ME may do (the two cores' data caches are not coherent, and the ME has no heap of its own):
  *      - it runs ym3438.c, which keeps no state outside its s32_fm and reads only constant tables;

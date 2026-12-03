@@ -118,7 +118,7 @@ __attribute__((unused)) static void reserve_samples(sample_buffer *buffer, size_
 }
 
 #ifdef S32_FM_ME
-/* The FM is made on the Media Engine (docs/FM_ON_ME.md): the chips here are register files with timers that count
+/* The FM is made on the Media Engine (README.md, "FM on the Media Engine"): the chips here are register files with timers that count
    their samples (fm_generate_to) and tell the ME what happens to them, in order. There is no CPU path. */
 static int me_mode(void)
 {

@@ -49,7 +49,7 @@ create_pbp_file(
 	VERSION 01.02)
 
 # The Media Engine (custom firmware) makes the two YM3438's samples while the CPU goes on with the game:
-# runtime/src/fm_me.c, docs/FM_ON_ME.md. There is no CPU path on the PSP: a game without the ME, or one whose ME does
+# runtime/src/fm_me.c, README.md. There is no CPU path on the PSP: a game without the ME, or one whose ME does
 # not answer, stops with a message.
 set(SONIC_PSPDEV "$ENV{PSPDEV}")
 find_program(SONIC_XXD xxd)
