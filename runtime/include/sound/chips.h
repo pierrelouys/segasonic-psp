@@ -34,12 +34,22 @@ void sound_cpu_profile_read_reset(uint64_t *blocks, uint64_t *main_loops);
 void sound_pcm_page_profile_read_reset(uint32_t *rom_mapped_pages);
 
 /* The YM3438 timers due by 'time' run out (sound_cpu.c calls it where a block starts) */
-extern uint64_t sound_chips_next_timer;
+typedef struct sound_timer_line
+{
+	uint64_t value;
+	char pad[56];    /* a line of its own: on the PSP the ME writes it */
+} __attribute__((aligned(64))) sound_timer_line;
+extern sound_timer_line sound_chips_timer_line;
+#define sound_chips_next_timer (sound_chips_timer_line.value)
 void sound_chips_timers_due(uint64_t time);
 
 /* The frame ends at 'time': the samples that start before it are the frame's */
 void sound_chips_end_frame(uint64_t time);
-#ifdef S32_FM_ME
+#if defined(S32_FM_ME) || defined(__PSP__)
+/* On the ME, after the Z80 has run to 'time': the chips' samples up to it are asked for (sound_chips_end_frame's part there) */
+void sound_chips_me_frame(uint64_t time);
+/* On the ME: the Z80's board time up to 'time', the I/O chip's and the V60's events in their places (sound_cpu.c) */
+void sound_me_run(uint64_t time);
 /* the samples of each chip (FM 0, FM 1, PCM) the frame before delivered: what the next mix job may use */
 void sound_chips_mix_ends(uint32_t upto[3]);
 #endif

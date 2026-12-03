@@ -137,7 +137,8 @@ typedef struct s32_machine
 	uint8_t sprite_ram[S32_SPRITE_RAM_SIZE] __attribute__((aligned(4)));        /* 16-bit words, little endian */
 	uint16_t palette[S32_PALETTE_ENTRIES];          /* stored as xBBBBBGGGGGRRRRR */
 	uint16_t mixer[S32_MIXER_REGISTERS];
-	uint8_t shared_ram[S32_SHARED_RAM_SIZE];        /* shared with the Z80 sound CPU */
+	uint8_t shared_ram[S32_SHARED_RAM_SIZE] __attribute__((aligned(64)));    /* shared with the Z80 sound CPU (on the PSP both cores reach
+	                                                   it through the uncached alias, S32_SHARED_RAM: lines of its own) */
 
 	uint8_t sprite_control[8];
 	uint8_t sprite_control_latched[8];
@@ -189,9 +190,17 @@ typedef struct s32_machine
 	void (*sound_irq_changed)(bool asserted, uint8_t vector);   /* interrupt line to the Z80 */
 	void (*sound_reset_changed)(bool held);         /* the I/O chip's CNT2 output holds the Z80 in reset */
 	void (*log)(const char *message);
-} s32_machine;
+} __attribute__((aligned(64))) s32_machine;
 
 extern s32_machine s32_board;
+
+/* The RAM the V60 and the Z80 share. On the PSP the Z80 runs on the Media Engine, whose cache is not coherent with the
+   main core's: both reach this RAM through the uncached alias (0x40000000 | address). */
+#ifdef __PSP__
+#define S32_SHARED_RAM ((uint8_t *)((uintptr_t)s32_board.shared_ram | 0x40000000u))
+#else
+#define S32_SHARED_RAM (s32_board.shared_ram)
+#endif
 
 void s32_init(const uint8_t *program);
 void s32_reset(void);

@@ -35,6 +35,24 @@ extern "C" {
    an unknown ME image, no answer in 1.5 s) the game stops with a message on stderr. */
 void s32_fm_me_start(const s32_fm *first, const s32_fm *second);
 
+/* The Z80 runs on the ME too (sound_cpu.c, with its chips' control side in sound_chips.c). The main core tells it what
+   happens on the board, with the board time it happens at, and where the frame ends; it reports its interrupts to the
+   V60. Call s32_fm_me_z80_ready once the board's side is set up (sound_cpu_attach). */
+enum
+{
+	S32_Z80_EVENT_RESET_HELD,       /* the I/O chip's CNT2 holds the Z80 in reset */
+	S32_Z80_EVENT_RESET_RELEASED,
+	S32_Z80_EVENT_V60_IRQ           /* the V60 wrote the sound interrupt controller */
+};
+void s32_fm_me_z80_ready(const uint8_t *sound_rom);
+void s32_z80_post(uint64_t time, int kind);             /* the main core's */
+void s32_fm_me_run(uint64_t time);                      /* the main core's: the Z80 runs up to the frame's end */
+int s32_z80_v60_irq_take(void);                         /* the main core's: 1 for each interrupt the Z80 raised for the V60 */
+int s32_z80_peek(uint64_t *time);                       /* the ME's: the next board event */
+int s32_z80_pop(void);                                  /* the ME's: it, taken (its kind) */
+void s32_me_trace(int slot, uint32_t value);            /* the ME's: a progress word the CPU prints if the ME stops */
+void s32_z80_irq_to_v60(void);                          /* the ME's */
+
 /* The ME is told to stop (the game ends) */
 void s32_fm_me_stop(void);
 

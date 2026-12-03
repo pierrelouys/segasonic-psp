@@ -93,6 +93,14 @@ set_target_properties(s32runtime PROPERTIES C_EXTENSIONS ON)
 # what the ME runs: no $gp, and no memcpy/memset the compiler adds of its own
 set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/src/fm_me.c ${CMAKE_SOURCE_DIR}/runtime/src/ym3438.c ${CMAKE_SOURCE_DIR}/runtime/src/rf5c68.c ${CMAKE_SOURCE_DIR}/runtime/src/side_fill.c
 	PROPERTIES COMPILE_OPTIONS "-G0;-fno-tree-loop-distribute-patterns")
+
+# The Z80 runs on the ME too (runtime/src/sound_cpu.c: the decompiled sound program, the Z80's side of the board and the
+# chips' control side): everything it runs is built the way the ME's code is - no $gp-relative data, no library calls
+# of the compiler's own
+file(GLOB S32_ME_Z80_SOURCES ${CMAKE_SOURCE_DIR}/src/sound/*.c)
+set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/src/sound.c ${CMAKE_SOURCE_DIR}/runtime/src/sound_chips.c
+	${CMAKE_SOURCE_DIR}/runtime/src/sound_cpu.c ${S32_ME_Z80_SOURCES}
+	PROPERTIES COMPILE_OPTIONS "-G0;-fno-tree-loop-distribute-patterns")
 add_dependencies(s32runtime sonic_me_core_build)
 # (me-core before me-core-lib: the first calls the second)
 target_link_libraries(s32runtime PUBLIC sonic_me_core sonic_me_core_lib)

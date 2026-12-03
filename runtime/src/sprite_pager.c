@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <malloc.h>
 #include <string.h>
 #ifdef __PSP__
 #include <psputils.h>
@@ -79,6 +80,10 @@ static unsigned atlas_hand;
    there waits only for what is left of the read, and copies it. */
 #ifdef __PSP__
 static SceUID ahead_fd = -1;
+#endif
+#define AHEAD_EXTRA 2                        /* reads ahead beyond the first: the pages after the next one */
+#ifdef __PSP__
+static struct { SceUID fd; uint8_t *buffer; int32_t page; bool pending; } xahead[AHEAD_EXTRA] = { { -1, NULL, -1, false }, { -1, NULL, -1, false } };
 #endif
 static int32_t ahead_page = -1;             /* the page held (or being read) in atlas_swizzled, or -1 */
 static bool ahead_pending;                  /* its read has not been waited for */
@@ -333,6 +338,90 @@ static bool ahead_finish(size_t size)
 #endif
 }
 
+static bool xahead_has(int32_t page)
+{
+#ifdef __PSP__
+	for (unsigned i = 0; i < AHEAD_EXTRA; i++)
+		if (xahead[i].page == page)
+			return true;
+#else
+	(void)page;
+#endif
+	return false;
+}
+
+/* A page read ahead into one of the extra buffers: copied to 'data' once its read is done. 1 when it was there. */
+static bool xahead_take(int32_t page, uint8_t *data, size_t size)
+{
+#ifdef __PSP__
+	for (unsigned i = 0; i < AHEAD_EXTRA; i++)
+	{
+		SceInt64 result = -1;
+
+		if (xahead[i].page != page || xahead[i].fd < 0)
+			continue;
+		if (xahead[i].pending)
+		{
+			sceIoWaitAsync(xahead[i].fd, &result);
+			xahead[i].pending = false;
+			if (result != (SceInt64)size)
+			{
+				xahead[i].page = -1;
+				return false;
+			}
+			sceKernelDcacheWritebackInvalidateRange(xahead[i].buffer, (unsigned int)size);
+		}
+		memcpy(data, xahead[i].buffer, size);
+		xahead[i].page = -1;
+		return true;
+	}
+#else
+	(void)page; (void)data; (void)size;
+#endif
+	return false;
+}
+
+static void xahead_drain(void)
+{
+#ifdef __PSP__
+	for (unsigned i = 0; i < AHEAD_EXTRA; i++)
+	{
+		SceInt64 result;
+
+		if (xahead[i].pending)
+			sceIoWaitAsync(xahead[i].fd, &result);
+		xahead[i].pending = false;
+		xahead[i].page = -1;
+	}
+#endif
+}
+
+static void xahead_start(unsigned slot, int32_t page)
+{
+#ifdef __PSP__
+	const atlas_page_info *info;
+
+	if (slot >= AHEAD_EXTRA || xahead[slot].fd < 0 || xahead[slot].pending || page < 0 || (uint32_t)page >= atlas_page_count
+		|| page == ahead_page || xahead_has(page) || !ge_page_slot || ge_page_slot[page * 2] >= 0 || ge_page_slot[page * 2 + 1] >= 0)
+		return;
+	info = &atlas_pages[page];
+	if (info->size > (uint32_t)atlas_width * atlas_height)
+		return;
+	if (!xahead[slot].buffer)
+		xahead[slot].buffer = (uint8_t *)memalign(64, (size_t)atlas_width * atlas_height);
+	if (!xahead[slot].buffer)
+		return;
+	sceKernelDcacheWritebackInvalidateRange(xahead[slot].buffer, (unsigned int)info->size);
+	if (sceIoLseek(xahead[slot].fd, (SceOff)info->offset, PSP_SEEK_SET) < 0
+		|| sceIoReadAsync(xahead[slot].fd, xahead[slot].buffer, info->size) < 0)
+		return;
+	xahead[slot].page = page;
+	xahead[slot].pending = true;
+#else
+	(void)slot; (void)page;
+#endif
+}
+
 static void ahead_drain(void)
 {
 #ifdef __PSP__
@@ -386,6 +475,9 @@ static bool ge_load_page(unsigned half, uint32_t key)
 		memcpy(data, atlas_swizzled, info->size);
 		ahead_page = -1;
 	}
+	else if (xahead_take((int32_t)page, data, info->size))
+	{
+	}
 	else if (fseek(sprites_file, (long)info->offset, SEEK_SET) != 0
 		|| fread(data, 1, info->size, sprites_file) != info->size)    /* straight into the slot: no staging copy */
 		return false;
@@ -402,7 +494,15 @@ static bool ge_load_page(unsigned half, uint32_t key)
 		if (last_loaded >= 0 && last_loaded != (int32_t)page)
 			page_next[last_loaded] = (int16_t)page;
 		if (page_next[page] >= 0)
-			ahead_start(page_next[page]);
+		{
+			const int32_t second = page_next[page];
+			const int32_t third = page_next[second];
+			const int32_t fourth = third >= 0 ? page_next[third] : -1;
+
+			ahead_start(second);
+			xahead_start(0, third);
+			xahead_start(1, fourth);
+		}
 	}
 	last_loaded = (int32_t)page;
 	return true;
@@ -536,7 +636,16 @@ const uint8_t *s32_sprite_atlas_data(uint16_t page, bool opaque)
 static void release_sprite_bundle(void)
 {
 	ahead_drain();
+	xahead_drain();
 #ifdef __PSP__
+	for (unsigned i = 0; i < AHEAD_EXTRA; i++)
+	{
+		if (xahead[i].fd >= 0)
+			sceIoClose(xahead[i].fd);
+		xahead[i].fd = -1;
+		free(xahead[i].buffer);
+		xahead[i].buffer = NULL;
+	}
 	if (ahead_fd >= 0)
 		sceIoClose(ahead_fd);
 	ahead_fd = -1;
@@ -639,6 +748,13 @@ static bool open_sprite_bundle(const char *directory, FILE **file_out)
 		page_next[i] = -1;
 #ifdef __PSP__
 	ahead_fd = sceIoOpen(sprites_path, PSP_O_RDONLY, 0777);    /* its own descriptor: the reads ahead do not share a position with the loads */
+	for (unsigned i = 0; i < AHEAD_EXTRA; i++)
+	{
+		xahead[i].fd = sceIoOpen(sprites_path, PSP_O_RDONLY, 0777);
+		xahead[i].buffer = NULL;
+		xahead[i].page = -1;
+		xahead[i].pending = false;
+	}
 #endif
 	free(table);
 	atlas_page_count = pages;

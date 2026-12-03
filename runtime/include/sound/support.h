@@ -24,21 +24,22 @@
 #define SOUND_SUPPORT_H
 
 #include "s32/machine.h"
+#include "sound/board.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#define SOUND_RAM8(address)  (s32_board.shared_ram[(address) & 0x1fff])
-#define SOUND_RAM16(address) (*(s32_u16 *)&s32_board.shared_ram[(address) & 0x1fff])
-#define SOUND_ROM8(address)  (s32_board.sound_rom[(address)])
+#define SOUND_RAM8(address)  (SOUND_RAM_BASE[(address) & 0x1fff])
+#define SOUND_RAM16(address) (*(s32_u16 *)&SOUND_RAM_BASE[(address) & 0x1fff])
+#define SOUND_ROM8(address)  (SOUND_ROM_BASE[(address)])
 #define SOUND_ROM16(address) ((uint16_t)(SOUND_ROM8(address) | SOUND_ROM8((address) + 1) << 8))
 #define SOUND_RAM8S(address)  (*(int8_t *)&SOUND_RAM8(address))
 #define SOUND_RAM16S(address) (*(s32_s16 *)&SOUND_RAM8(address))
 
 /* Where an address of the shared RAM or the program ROM is: the program's arrays and structures
    (sound.h) are laid over these bytes, so the state compares byte for byte with the reference */
-#define sound_ram_at(address) ((void *)&s32_board.shared_ram[(address) & 0x1fff])
-#define sound_rom_at(address) ((const void *)&s32_board.sound_rom[(address)])
+#define sound_ram_at(address) ((void *)&SOUND_RAM_BASE[(address) & 0x1fff])
+#define sound_rom_at(address) ((const void *)&SOUND_ROM_BASE[(address)])
 
 /* A part of a variable or field read on its own: the variable's first bytes, or bytes further in */
 #define AS8(variable)  (*(uint8_t *)&(variable))

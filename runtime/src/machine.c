@@ -9,7 +9,13 @@
  *    license:BSD-3-Clause
  *    Behavior follows MAME sega/segas32.cpp, segas32_v.cpp and segas32_m.cpp (Aaron Giles).
  */
+#ifdef __PSP__
+#include <psputils.h>
+#endif
 #include "internal.h"
+#ifdef __PSP__
+#include "s32/fm_me.h"
+#endif
 #include "s32/video.h"
 
 #include <stdarg.h>
@@ -177,7 +183,11 @@ static void int_control_write(uint32_t offset, uint8_t data)
 			break;
 		default:                                     /* 12-15: interrupt to the sound CPU */
 			s32_board.sound_requests++;
+#ifdef __PSP__
+			s32_z80_post(s32_board.cycles, S32_Z80_EVENT_V60_IRQ);    /* the Z80 is on the ME: the event is timed */
+#else
 			s32_sound_signal_irq(S32_SOUND_IRQ_V60);
+#endif
 			break;
 	}
 }
@@ -424,7 +434,7 @@ static uint16_t bus_read(uint32_t address, uint16_t mask)
 				return s32_board.mixer[(address >> 1) & 0x3f];
 			return palette_read((address >> 1) & 0x7fff);
 		case 0x7:
-			return load16(&s32_board.shared_ram[address & 0x1fff]);
+			return load16(&S32_SHARED_RAM[address & 0x1fff]);
 		case 0xc:
 			return 0xff00 | s32_io_read(address & 0x7f);
 		case 0xd:
@@ -481,7 +491,7 @@ static void bus_write(uint32_t address, uint16_t data, uint16_t mask)
 				palette_write((address >> 1) & 0x7fff, data, mask);
 			break;
 		case 0x7:
-			store16(&s32_board.shared_ram[address & 0x1fff], data, mask);
+			store16(&S32_SHARED_RAM[address & 0x1fff], data, mask);
 			break;
 		case 0xc:
 			if (mask & 0x00ff)
@@ -591,6 +601,9 @@ void s32_init(const uint8_t *program)
 	memset(&s32_board, 0, sizeof(s32_board));
 #ifdef __PSP__
 	s32_video_palette_reset();
+	/* the memset went through the cache: drop those lines, and zero the shared RAM where the Z80 sees it */
+	sceKernelDcacheInvalidateRange(s32_board.shared_ram, S32_SHARED_RAM_SIZE);
+	memset(S32_SHARED_RAM, 0, S32_SHARED_RAM_SIZE);
 #endif
 	s32_board.irq_changed = irq_changed;
 	s32_board.controls_update = controls_update;

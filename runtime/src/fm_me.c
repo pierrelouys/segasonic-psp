@@ -28,6 +28,7 @@
 #include "s32/fm_me.h"
 #include "s32/rf5c68.h"
 #include "s32/side_fill.h"
+#include "sound/chips.h"
 
 #include <stdbool.h>
 
@@ -43,7 +44,7 @@
 #define ME_EVENTS           2048u       /* what a chip's event ring holds (8 bytes each); a power of two */
 #define ME_SAMPLES          4096u       /* what a chip's sample ring holds (8 bytes each); a power of two */
 #define ME_START_US         1500000u    /* the ME has this long to answer after its reset */
-#define ME_WAIT_US          250000u     /* and this long to catch up when the game waits for it */
+#define ME_WAIT_US          1000000u     /* and this long to catch up when the game waits for it */
 #define ME_STOP_US          200000u
 
 #define KIND_WRITE          0u
@@ -53,6 +54,8 @@
 #define KIND_PCM_MEM        4u          /* a run of wave memory writes: kind << 28 | (count - 1) << 16 | address, then the bytes
                                            in ceil(count / 8) more slots (each two words, little endian) */
 #define KIND_PCM_MAP        5u          /* a page of the sound ROM into the wave memory: kind << 28 | page << 14 | ROM page */
+#define ME_RUNS             8u          /* frame ends the CPU may have posted that the ME has not run; a power of two */
+#define ME_INBOX            64u         /* board events (the reset line, the V60's interrupt) the ME has not taken; a power of two */
 #define ME_CHIPS            3           /* the two YM3438 and the RF5C68 */
 #define ME_MIX_JOBS         4u
 #define ME_MIX_MAX          S32_MIX_MAX_SAMPLES
@@ -86,9 +89,17 @@ typedef struct me_shared
 	volatile uint32_t mix_tail;             /* the ME: mix jobs done */
 	volatile uint32_t side_head;            /* the CPU: side fill jobs posted (the wide picture's hidden cells) */
 	volatile uint32_t side_tail;            /* the ME: side fill jobs done */
-	uint32_t unused[6];
+	volatile uint32_t run_head;             /* the CPU: frame ends posted (the Z80 runs up to each) */
+	volatile uint32_t run_tail;             /* the ME: frames run */
+	volatile uint32_t in_head;              /* the CPU: board events posted */
+	volatile uint32_t in_tail;              /* the ME: board events taken */
+	volatile uint32_t v60_irqs;             /* the ME: interrupts the Z80 raised for the V60 */
+	uint32_t unused;
+	volatile uint32_t run_time[ME_RUNS * 2];    /* a frame's end, board cycles: low word, high word */
+	volatile uint32_t in_events[ME_INBOX * 3];  /* time (low, high) and kind */
 	volatile s32_mix_job jobs[ME_MIX_JOBS]; /* (both cores reach these and the next only through the uncached alias) */
 	volatile uint32_t mix_made[ME_MIX_JOBS];/* the ME: mixed samples of a job */
+	volatile uint32_t trace[16];            /* the ME: where the Z80 run is (printed when the ME stops answering) */
 	uint32_t unused2[12];
 	me_ring ring[ME_CHIPS];
 	int16_t mix_out[ME_MIX_JOBS][ME_MIX_MAX * 2];   /* the ME writes these cached and writes them back; the CPU reads */
@@ -193,7 +204,7 @@ static me_shared *g_cached;
 
 /* The CPU's alone */
 static int g_started;
-static uint32_t g_head[ME_CHIPS];
+static uint32_t g_in_head, g_run_head, g_v60_taken;
 static uint32_t g_mix_taken;
 
 /* ------------------------------------------------------------------------ the ME's side */
@@ -527,6 +538,241 @@ static uint32_t me_side(volatile me_shared *shared)
 	return 1;
 }
 
+/* ------------------------------------------------------------------------ the Z80 on the ME */
+
+/* What the ME's Z80 side writes in main memory besides the rings: on lines of its own */
+static struct me_z80
+{
+	uint32_t in_cursor;                     /* the next board event */
+	struct
+	{
+		uint32_t due;
+		uint32_t address;
+		uint32_t count;
+		uint8_t data[32];
+	} run;                                  /* the wave memory writes not posted yet: one run (the same 'due', the next addresses, at most 32 bytes) */
+} __attribute__((aligned(64))) g_z80;
+
+/* Every ring serviced, the mix too: what the ME does while it waits for room in a ring (the Z80 is the ring's
+   producer now, and nothing else would make that room) */
+static void me_pump(void)
+{
+	volatile me_shared *shared = g_uncached;
+	me_shared *cached = g_cached;
+
+	me_service(0, shared, cached);
+	me_service(1, shared, cached);
+	me_service_pcm(shared, cached);
+	me_mix(shared, cached);
+	if (shared->stop)
+		me_halt(shared);
+}
+
+/* The Z80 runs a whole frame at once, and its first run is the sound program's reset, which makes more samples than a ring
+   holds before the frame's end lets the mix take any (the mix waits for all three chips). When the ring has been full for
+   a long wait, the oldest samples are given up so that the run goes on (a glitch at the boot, not a stop) */
+static void me_force_room(void)
+{
+	volatile me_shared *shared = g_uncached;
+	int chip;
+
+	for (chip = 0; chip < 3; chip++)
+	{
+		const uint32_t made = chip < 2 ? g_local.state[chip].samples : g_local.pcm->samples;
+		const uint32_t consumed = shared->ring[chip].consumed;
+
+		if (made - consumed >= ME_SAMPLES - 8u)
+		{
+			const uint32_t keep = made - ME_SAMPLES / 2u;
+
+			if (g_local.mix->pos[chip] < ((uint64_t)keep << 16))
+				g_local.mix->pos[chip] = (uint64_t)keep << 16;
+			shared->ring[chip].consumed = keep;
+		}
+	}
+}
+
+/* An event of a chip, after those before it */
+static void post(int chip, uint32_t due, uint32_t word)
+{
+	volatile me_ring *ring = &g_uncached->ring[chip];
+	const uint32_t head = ring->head;
+	uint32_t slot;
+
+	uint32_t spins = 0;
+
+	while (head - ring->tail >= ME_EVENTS)
+	{
+		me_pump();
+		if (++spins > 2000u)
+			me_force_room();
+	}
+	slot = (head & (ME_EVENTS - 1)) * 2;
+	ring->events[slot] = due;
+	ring->events[slot + 1] = word;
+	meLibSync();
+	ring->head = head + 1;
+}
+
+void s32_fm_me_write(int chip, uint32_t due, int mode, int offset, uint8_t data)
+{
+	post(chip, due, KIND_WRITE << 28 | ((uint32_t)mode & 15u) << 24 | ((uint32_t)offset & 3u) << 8 | data);
+}
+
+void s32_fm_me_timer(int chip, uint32_t due, int mode, int timer)
+{
+	post(chip, due, KIND_TIMER << 28 | ((uint32_t)mode & 15u) << 24 | ((uint32_t)timer & 1u));
+}
+
+void s32_fm_me_advance(int chip, uint32_t due, int mode)
+{
+	post(chip, due, KIND_ADVANCE << 28 | ((uint32_t)mode & 15u) << 24);
+}
+
+/* One PCM event of 'slots' slots (two words each), after those before it: a run is its header slot and the slots of its bytes */
+static void pcm_emit(const uint32_t *words, uint32_t slots)
+{
+	volatile me_ring *ring = &g_uncached->ring[2];
+	const uint32_t head = ring->head;
+	uint32_t slot;
+
+	uint32_t spins = 0;
+
+	while (head - ring->tail + slots > ME_EVENTS)
+	{
+		me_pump();
+		if (++spins > 2000u)
+			me_force_room();
+	}
+	for (slot = 0; slot < slots; slot++)
+	{
+		const uint32_t at = ((head + slot) & (ME_EVENTS - 1)) * 2;
+
+		ring->events[at] = words[slot * 2];
+		ring->events[at + 1] = words[slot * 2 + 1];
+	}
+	meLibSync();
+	ring->head = head + slots;
+}
+
+static void pcm_run_flush(void)
+{
+	uint32_t words[2 * 5];
+	const uint32_t slots = (g_z80.run.count + 7) >> 3;
+	uint32_t word;
+
+	if (!g_z80.run.count)
+		return;
+	words[0] = g_z80.run.due;
+	words[1] = KIND_PCM_MEM << 28 | (g_z80.run.count - 1) << 16 | g_z80.run.address;
+	for (word = 0; word < slots * 2; word++)
+	{
+		const uint32_t first = word * 4;
+		uint32_t value = 0;
+		uint32_t byte;
+
+		for (byte = 0; byte < 4; byte++)
+			if (first + byte < g_z80.run.count)
+				value |= (uint32_t)g_z80.run.data[first + byte] << (byte * 8);
+		words[2 + word] = value;
+	}
+	g_z80.run.count = 0;
+	pcm_emit(words, 1 + slots);
+}
+
+static void pcm_post(uint32_t due, uint32_t word)
+{
+	uint32_t words[2];
+
+	pcm_run_flush();
+	words[0] = due;
+	words[1] = word;
+	pcm_emit(words, 1);
+}
+
+void s32_pcm_me_write(uint32_t due, int offset, uint8_t data)
+{
+	pcm_post(due, KIND_PCM_REG << 28 | ((uint32_t)offset & 15u) << 8 | data);
+}
+
+void s32_pcm_me_mem(uint32_t due, uint16_t address, uint8_t data)
+{
+	if (g_z80.run.count && (g_z80.run.due != due || ((g_z80.run.address + g_z80.run.count) & 0xffffu) != address || g_z80.run.count == 32))
+		pcm_run_flush();
+	if (!g_z80.run.count)
+	{
+		g_z80.run.due = due;
+		g_z80.run.address = address;
+	}
+	g_z80.run.data[g_z80.run.count++] = data;
+}
+
+void s32_pcm_me_map(uint32_t due, uint32_t dest_page, const uint8_t *rom_base, uint32_t rom_offset)
+{
+	/* (the ROM is in memory since before the ME started, and shared->rom is set by s32_fm_me_z80_ready) */
+	(void)rom_base;
+	pcm_post(due, KIND_PCM_MAP << 28 | (dest_page & 0xffu) << 14 | ((rom_offset >> 8) & 0x3fffu));
+}
+
+void s32_pcm_me_advance(uint32_t due)
+{
+	pcm_post(due, KIND_ADVANCE << 28);
+}
+
+/* The board's events the main core posted: the next, and it taken */
+int s32_z80_peek(uint64_t *time)
+{
+	volatile me_shared *shared = g_uncached;
+	uint32_t slot;
+
+	if (shared->in_head == g_z80.in_cursor)
+		return 0;
+	slot = (g_z80.in_cursor & (ME_INBOX - 1)) * 3;
+	*time = (uint64_t)shared->in_events[slot + 1] << 32 | shared->in_events[slot];
+	return 1;
+}
+
+int s32_z80_pop(void)
+{
+	volatile me_shared *shared = g_uncached;
+	const int kind = (int)shared->in_events[(g_z80.in_cursor & (ME_INBOX - 1)) * 3 + 2];
+
+	g_z80.in_cursor++;
+	meLibSync();
+	shared->in_tail = g_z80.in_cursor;
+	return kind;
+}
+
+void s32_me_trace(int slot, uint32_t value)
+{
+	g_uncached->trace[slot & 15] = value;
+}
+
+void s32_z80_irq_to_v60(void)
+{
+	volatile me_shared *shared = g_uncached;
+
+	shared->v60_irqs = shared->v60_irqs + 1;
+}
+
+/* The next frame the main core ended: the Z80 up to there, then the chips' samples up to it */
+static uint32_t me_run(volatile me_shared *shared)
+{
+	const uint32_t tail = shared->run_tail;
+	uint32_t slot;
+	uint64_t time;
+
+	if (shared->run_head == tail)
+		return 0;
+	slot = (tail & (ME_RUNS - 1)) * 2;
+	time = (uint64_t)shared->run_time[slot + 1] << 32 | shared->run_time[slot];
+	shared->stage = 9;
+	sound_me_run(time);
+	meLibSync();
+	shared->run_tail = tail + 1;
+	return 1;
+}
+
 __attribute__((noinline, aligned(4)))
 void meLibOnProcess(void)
 {
@@ -546,11 +792,13 @@ void meLibOnProcess(void)
 	meLibSync();
 	for (;;)
 	{
-		const uint32_t worked = me_service(0, shared, cached) | me_service(1, shared, cached) |
+		const uint32_t worked = me_run(shared) | me_service(0, shared, cached) | me_service(1, shared, cached) |
 			me_service_pcm(shared, cached) | me_mix(shared, cached) | me_side(shared);
 
 		if (shared->stop)
 			me_halt(shared);
+		if (!worked && shared->mix_head != shared->mix_tail)
+			me_force_room();    /* (idle with a mix job waiting: a chip's ring is full of samples the mix cannot take until the chip goes on) */
 		if (!worked)
 		{
 			shared->stage = 1;
@@ -571,21 +819,32 @@ static uint32_t now_us(void)
 static void fatal(const char *what, int chip, int code)
 {
 	fprintf(stderr, "FATAL: FM on the Media Engine: %s (code %d)\n", what, code);
-	if (g_uncached && chip >= 0)
+	if (g_uncached)
 	{
-		const uint32_t beat = g_uncached->beat;
+		volatile me_shared *shared = g_uncached;
+		const uint32_t beat = shared->beat;
+		const uint32_t heart = shared->trace[0];
 
-		sceKernelDelayThread(2000);
-		fprintf(stderr, "  ME stage %u, alive %s\n", (unsigned)g_uncached->stage,
-			g_uncached->beat != beat ? "yes (idle)" : "no or busy");
+		sceKernelDelayThread(5000);
+		fprintf(stderr, "  ME stage %u, idle beat %s, Z80 heartbeat %s\n", (unsigned)shared->stage,
+			shared->beat != beat ? "moving (idle)" : "still", shared->trace[0] != heart ? "moving (the Z80 loops)" : "still (stopped or crashed)");
+		fprintf(stderr, "  magic %08X runs head %u tail %u, board events head %u tail %u, mix head %u tail %u, v60 irqs %u\n",
+			(unsigned)shared->magic, (unsigned)shared->run_head, (unsigned)shared->run_tail, (unsigned)shared->in_head,
+			(unsigned)shared->in_tail, (unsigned)shared->mix_head, (unsigned)shared->mix_tail, (unsigned)shared->v60_irqs);
+		fprintf(stderr, "  trace: phase %u, blocks %u, clock %u, run to %u, event kind %u, flags %02X, loops %u, last out %04X, timers %u\n",
+			(unsigned)shared->trace[5], (unsigned)shared->trace[0], (unsigned)shared->trace[1], (unsigned)shared->trace[2],
+			(unsigned)shared->trace[3], (unsigned)shared->trace[6], (unsigned)shared->trace[7], (unsigned)shared->trace[8],
+			(unsigned)shared->trace[9]);
+		fprintf(stderr, "  last read %04X, last write %04X, jump %04X\n", (unsigned)shared->trace[10], (unsigned)shared->trace[11],
+			(unsigned)shared->trace[12]);
 		for (int each = 0; each < ME_CHIPS; each++)
 		{
-			const volatile me_ring *ring = &g_uncached->ring[each];
+			const volatile me_ring *ring = &shared->ring[each];
 
 			fprintf(stderr, "  chip %d: head %u tail %u produced %u consumed %u\n", each, (unsigned)ring->head,
 				(unsigned)ring->tail, (unsigned)ring->produced, (unsigned)ring->consumed);
 		}
-		g_uncached->stop = 1;
+		shared->stop = 1;
 	}
 	fflush(stderr);
 	abort();
@@ -620,7 +879,7 @@ void s32_fm_me_start(const s32_fm *first, const s32_fm *second)
 	g_cached = &g_shared;
 	g_uncached = (volatile me_shared *)UNCACHED(&g_shared);
 	memset((void *)g_uncached, 0, sizeof(g_shared));
-	g_head[0] = g_head[1] = g_head[2] = 0;
+	g_in_head = g_run_head = g_v60_taken = 0;
 	g_mix_taken = 0;
 
 	/* what the ME will read from memory (its chips, the tables, the pointers above) must be there, not in our cache */
@@ -651,46 +910,6 @@ void s32_fm_me_stop(void)
 	started = now_us();
 	while (!g_uncached->stopped && now_us() - started < ME_STOP_US)
 		sceKernelDelayThread(1000);
-}
-
-static void post(int chip, uint32_t due, uint32_t word)
-{
-	volatile me_ring *ring = &g_uncached->ring[chip];
-	const uint32_t head = g_head[chip];
-	uint32_t slot;
-
-	if (head - ring->tail >= ME_EVENTS)
-	{
-		const uint32_t started = now_us();
-
-		while (head - ring->tail >= ME_EVENTS)
-		{
-			if (now_us() - started > ME_WAIT_US)
-				fatal("the ME is not taking events", chip, (int)(head - ring->tail));
-			sceKernelDelayThread(50);
-		}
-	}
-	slot = (head & (ME_EVENTS - 1)) * 2;
-	ring->events[slot] = due;
-	ring->events[slot + 1] = word;
-	__asm__ volatile("sync" ::: "memory");
-	ring->head = head + 1;
-	g_head[chip] = head + 1;
-}
-
-void s32_fm_me_write(int chip, uint32_t due, int mode, int offset, uint8_t data)
-{
-	post(chip, due, KIND_WRITE << 28 | ((uint32_t)mode & 15u) << 24 | ((uint32_t)offset & 3u) << 8 | data);
-}
-
-void s32_fm_me_timer(int chip, uint32_t due, int mode, int timer)
-{
-	post(chip, due, KIND_TIMER << 28 | ((uint32_t)mode & 15u) << 24 | ((uint32_t)timer & 1u));
-}
-
-void s32_fm_me_advance(int chip, uint32_t due, int mode)
-{
-	post(chip, due, KIND_ADVANCE << 28 | ((uint32_t)mode & 15u) << 24);
 }
 
 void s32_fm_me_wait(int chip, uint32_t upto)
@@ -743,6 +962,79 @@ void s32_fm_me_read(int chip, uint32_t first, uint32_t count, int32_t *out)
 	g_uncached->ring[chip].consumed = first;
 }
 
+/* ------------------------------------------------------------------------ the Z80, the CPU's side */
+
+void s32_fm_me_z80_ready(const uint8_t *sound_rom)
+{
+	g_uncached->rom = (uint32_t)(uintptr_t)sound_rom;
+	/* the Z80's side of the board (SB, the chips' control side, its state) is the ME's from here: all of it to memory, and
+	   nothing of it left in our cache to be written back over what the ME does */
+	sceKernelDcacheWritebackInvalidateAll();
+}
+
+void s32_z80_post(uint64_t time, int kind)
+{
+	volatile me_shared *shared = g_uncached;
+	const uint32_t head = g_in_head;
+	uint32_t slot;
+
+	if (!shared)
+		return;
+	if (head - shared->in_tail >= ME_INBOX)
+	{
+		const uint32_t started = now_us();
+
+		while (head - shared->in_tail >= ME_INBOX)
+		{
+			if (now_us() - started > ME_WAIT_US)
+				fatal("the ME is not taking board events", -1, (int)(head - shared->in_tail));
+			sceKernelDelayThread(50);
+		}
+	}
+	slot = (head & (ME_INBOX - 1)) * 3;
+	shared->in_events[slot] = (uint32_t)time;
+	shared->in_events[slot + 1] = (uint32_t)(time >> 32);
+	shared->in_events[slot + 2] = (uint32_t)kind;
+	__asm__ volatile("sync" ::: "memory");
+	shared->in_head = head + 1;
+	g_in_head = head + 1;
+}
+
+void s32_fm_me_run(uint64_t time)
+{
+	volatile me_shared *shared = g_uncached;
+	const uint32_t head = g_run_head;
+	uint32_t slot;
+
+	if (head - shared->run_tail >= ME_RUNS)
+	{
+		const uint32_t started = now_us();
+
+		while (head - shared->run_tail >= ME_RUNS)
+		{
+			if (now_us() - started > ME_WAIT_US)
+				fatal("the ME is not running the Z80", -1, (int)(head - shared->run_tail));
+			sceKernelDelayThread(50);
+		}
+	}
+	slot = (head & (ME_RUNS - 1)) * 2;
+	shared->run_time[slot] = (uint32_t)time;
+	shared->run_time[slot + 1] = (uint32_t)(time >> 32);
+	__asm__ volatile("sync" ::: "memory");
+	shared->run_head = head + 1;
+	g_run_head = head + 1;
+}
+
+int s32_z80_v60_irq_take(void)
+{
+	volatile me_shared *shared = g_uncached;
+
+	if (!shared || shared->v60_irqs == g_v60_taken)
+		return 0;
+	g_v60_taken++;
+	return 1;
+}
+
 /* ------------------------------------------------------------------------ the PCM and the mix, the CPU's side */
 
 void s32_fm_me_set_pcm(const s32_pcm *source)
@@ -764,144 +1056,6 @@ void s32_fm_me_set_pcm(const s32_pcm *source)
 	}
 }
 
-/* The PCM's events that did not fit the ring. The Z80 runs ahead of the picture while the sound program starts (it
-   copies the samples in), so the CPU can post far more than the ring holds before the first mix job frees any room:
-   they wait here, in order (events are slots of two words; a run is its header slot and the slots of its bytes), and
-   go into the ring as room appears. Nothing waits for the ME here. */
-static uint32_t *g_queue;
-static uint32_t g_queue_slots;      /* slots held */
-static uint32_t g_queue_head;       /* the first slot not in the ring yet */
-static uint32_t g_queue_capacity;
-
-static uint32_t queue_event_slots(const uint32_t *header)
-{
-	return (header[1] >> 28) == KIND_PCM_MEM ? 1 + ((((header[1] >> 16) & 31u) + 1 + 7) >> 3) : 1;
-}
-
-/* The queued events into the ring, as far as it has room */
-static void pcm_drain(void)
-{
-	volatile me_ring *ring = &g_uncached->ring[2];
-
-	while (g_queue_head < g_queue_slots)
-	{
-		const uint32_t *event = &g_queue[g_queue_head * 2];
-		const uint32_t slots = queue_event_slots(event);
-		uint32_t slot;
-
-		if (g_head[2] - ring->tail + slots > ME_EVENTS)
-			break;
-		for (slot = 0; slot < slots; slot++)
-		{
-			const uint32_t at = ((g_head[2] + slot) & (ME_EVENTS - 1)) * 2;
-
-			ring->events[at] = event[slot * 2];
-			ring->events[at + 1] = event[slot * 2 + 1];
-		}
-		__asm__ volatile("sync" ::: "memory");
-		ring->head = g_head[2] + slots;
-		g_head[2] += slots;
-		g_queue_head += slots;
-	}
-	if (g_queue_head == g_queue_slots)
-		g_queue_head = g_queue_slots = 0;
-}
-
-/* One event of 'slots' slots (two words each), after those before it */
-static void pcm_emit(const uint32_t *words, uint32_t slots)
-{
-	if (g_queue_slots + slots > g_queue_capacity)
-	{
-		uint32_t capacity = g_queue_capacity ? g_queue_capacity * 2 : 4096;
-		uint32_t *grown;
-
-		while (capacity < g_queue_slots + slots)
-			capacity *= 2;
-		grown = (uint32_t *)realloc(g_queue, (size_t)capacity * 8);
-		if (!grown)
-			fatal("no memory for the PCM's events", 2, (int)g_queue_slots);
-		g_queue = grown;
-		g_queue_capacity = capacity;
-	}
-	memcpy(&g_queue[g_queue_slots * 2], words, (size_t)slots * 8);
-	g_queue_slots += slots;
-	pcm_drain();
-}
-
-/* The wave memory writes not posted yet: one run (the same 'due', the next addresses, at most 32 bytes) */
-static struct
-{
-	uint32_t due;
-	uint32_t address;
-	uint32_t count;
-	uint8_t data[32];
-} g_run;
-
-static void pcm_run_flush(void)
-{
-	uint32_t words[2 * 5];
-	const uint32_t slots = (g_run.count + 7) >> 3;
-	uint32_t word;
-
-	if (!g_run.count)
-		return;
-	words[0] = g_run.due;
-	words[1] = KIND_PCM_MEM << 28 | (g_run.count - 1) << 16 | g_run.address;
-	for (word = 0; word < slots * 2; word++)
-	{
-		const uint32_t first = word * 4;
-		uint32_t value = 0;
-		uint32_t byte;
-
-		for (byte = 0; byte < 4; byte++)
-			if (first + byte < g_run.count)
-				value |= (uint32_t)g_run.data[first + byte] << (byte * 8);
-		words[2 + word] = value;
-	}
-	g_run.count = 0;
-	pcm_emit(words, 1 + slots);
-}
-
-static void pcm_post(uint32_t due, uint32_t word)
-{
-	uint32_t words[2];
-
-	pcm_run_flush();
-	words[0] = due;
-	words[1] = word;
-	pcm_emit(words, 1);
-}
-
-void s32_pcm_me_write(uint32_t due, int offset, uint8_t data)
-{
-	pcm_post(due, KIND_PCM_REG << 28 | ((uint32_t)offset & 15u) << 8 | data);
-}
-
-void s32_pcm_me_mem(uint32_t due, uint16_t address, uint8_t data)
-{
-	if (g_run.count && (g_run.due != due || ((g_run.address + g_run.count) & 0xffffu) != address || g_run.count == 32))
-		pcm_run_flush();
-	if (!g_run.count)
-	{
-		g_run.due = due;
-		g_run.address = address;
-	}
-	g_run.data[g_run.count++] = data;
-}
-
-void s32_pcm_me_map(uint32_t due, uint32_t dest_page, const uint8_t *rom_base, uint32_t rom_offset)
-{
-	/* the ME reads the ROM page from memory: nothing of ours may still be in the cache */
-	sceKernelDcacheWritebackRange(rom_base + rom_offset, S32_PCM_PAGE_SIZE);
-	g_uncached->rom = (uint32_t)(uintptr_t)rom_base;
-	pcm_post(due, KIND_PCM_MAP << 28 | (dest_page & 0xffu) << 14 | ((rom_offset >> 8) & 0x3fffu));
-}
-
-void s32_pcm_me_advance(uint32_t due)
-{
-	pcm_post(due, KIND_ADVANCE << 28);
-}
-
 void s32_mix_me_post(const s32_mix_job *job)
 {
 	volatile me_shared *shared = g_uncached;
@@ -919,7 +1073,6 @@ void s32_mix_me_post(const s32_mix_job *job)
 			sceKernelDelayThread(50);
 		}
 	}
-	pcm_drain();    /* (the mixes of the frames before have freed room in the ring) */
 	slot->upto[0] = job->upto[0];
 	slot->upto[1] = job->upto[1];
 	slot->upto[2] = job->upto[2];

@@ -19,10 +19,17 @@
  *    vectors (0xD0-0xD2) and mask them (0xD3); 0xF1 a byte that reads back.
  */
 #include "internal.h"
+#include "sound/board.h"
+#ifdef __PSP__
+#include "s32/fm_me.h"
+
+/* The Z80's side of the board, on the ME: its own block (board.h) */
+sound_board s32_sound_board;
+#endif
 
 #include <string.h>
 
-#ifdef __PSP__
+#ifndef __PSP__
 static uint32_t profile_pcm_pages_mapped;
 #endif
 
@@ -30,42 +37,42 @@ static uint32_t profile_pcm_pages_mapped;
    2 x N on the bus */
 static void update_sound_irq(void)
 {
-	const uint8_t pending = s32_board.sound_irq_input & ~s32_board.sound_irq_control[3] & 0x07;
+	const uint8_t pending = SB.sound_irq_input & ~SB.sound_irq_control[3] & 0x07;
 	int vector = 0;
 
 	while (vector < 3 && !(pending & (1u << vector)))
 		vector++;
-	if (s32_board.sound_irq_changed)
-		s32_board.sound_irq_changed(vector < 3, (uint8_t)(2 * (vector < 3 ? vector : 0)));
+	if (SB.sound_irq_changed)
+		SB.sound_irq_changed(vector < 3, (uint8_t)(2 * (vector < 3 ? vector : 0)));
 }
 
 void s32_sound_signal_irq(int input)
 {
 	for (int vector = 0; vector < 3; vector++)
-		if (s32_board.sound_irq_control[vector] == input)
-			s32_board.sound_irq_input |= (uint8_t)(1u << vector);
+		if (SB.sound_irq_control[vector] == input)
+			SB.sound_irq_input |= (uint8_t)(1u << vector);
 	update_sound_irq();
 }
 
 void s32_sound_clear_irq(int input)
 {
 	for (int vector = 0; vector < 3; vector++)
-		if (s32_board.sound_irq_control[vector] == input)
-			s32_board.sound_irq_input &= (uint8_t)~(1u << vector);
+		if (SB.sound_irq_control[vector] == input)
+			SB.sound_irq_input &= (uint8_t)~(1u << vector);
 	update_sound_irq();
 }
 
 uint8_t s32_z80_read(uint16_t address)
 {
 	if (address < 0xa000)
-		return s32_board.sound_rom[address];
+		return SB.sound_rom[address];
 	if (address < 0xc000)
-		return s32_board.sound_rom[((uint32_t)s32_board.sound_bank * 0x2000 + (address & 0x1fff)) % S32_SOUND_ROM_SIZE];
+		return SB.sound_rom[((uint32_t)SB.sound_bank * 0x2000 + (address & 0x1fff)) % S32_SOUND_ROM_SIZE];
 	if (address < 0xd000)
 		return 0;    /* the RF5C68's registers read as nothing */
 	if (address < 0xe000)
-		return s32_board.chips.pcm_memory_read(address & 0xfff);
-	return s32_board.shared_ram[address & 0x1fff];
+		return SB.chips.pcm_memory_read(address & 0xfff);
+	return SB.shared_ram[address & 0x1fff];
 }
 
 void s32_z80_write(uint16_t address, uint8_t data)
@@ -76,22 +83,22 @@ void s32_z80_write(uint16_t address, uint8_t data)
 	{
 		/* registers 0-8, mirrored every 16 bytes */
 		if ((address & 0x0f) <= 8)
-			s32_board.chips.pcm_write(address & 0x0f, data);
+			SB.chips.pcm_write(address & 0x0f, data);
 		return;
 	}
 	if (address < 0xe000)
-		s32_board.chips.pcm_memory_write(address & 0xfff, data);
+		SB.chips.pcm_memory_write(address & 0xfff, data);
 	else
-		s32_board.shared_ram[address & 0x1fff] = data;
+		SB.shared_ram[address & 0x1fff] = data;
 }
 
 uint8_t s32_z80_in(uint8_t port)
 {
 	switch (port & 0xf0)
 	{
-		case 0x80: return s32_board.chips.fm_read(0, port & 3);
-		case 0x90: return s32_board.chips.fm_read(1, port & 3);
-		default: return port == 0xf1 ? s32_board.sound_spare : 0xff;
+		case 0x80: return SB.chips.fm_read(0, port & 3);
+		case 0x90: return SB.chips.fm_read(1, port & 3);
+		default: return port == 0xf1 ? SB.sound_spare : 0xff;
 	}
 }
 
@@ -100,36 +107,40 @@ void s32_z80_out(uint8_t port, uint8_t data)
 	switch (port & 0xf0)
 	{
 		case 0x80:
-			s32_board.chips.fm_write(0, port & 3, data);
+			SB.chips.fm_write(0, port & 3, data);
 			break;
 		case 0x90:
-			s32_board.chips.fm_write(1, port & 3, data);
+			SB.chips.fm_write(1, port & 3, data);
 			break;
 		case 0xa0:
-			s32_board.sound_bank = (uint16_t)((s32_board.sound_bank & ~0x3f) | (data & 0x3f));
+			SB.sound_bank = (uint16_t)((SB.sound_bank & ~0x3f) | (data & 0x3f));
 			break;
 		case 0xb0:
-			s32_board.sound_bank = (uint16_t)((s32_board.sound_bank & 0x3f) | (data & 0x04) << 4 | (data & 0x03) << 7);
+			SB.sound_bank = (uint16_t)((SB.sound_bank & 0x3f) | (data & 0x04) << 4 | (data & 0x03) << 7);
 			break;
 		case 0xc0:
 			if (port & 1)
 			{
-				s32_board.sound_irq_input &= data;
+				SB.sound_irq_input &= data;
 				update_sound_irq();
 			}
 			if (port & 4)
+				#ifdef __PSP__
+				s32_z80_irq_to_v60();    /* the main core raises it for the V60 */
+#else
 				s32_signal_irq(S32_IRQ_SOUND);
+#endif
 			break;
 		case 0xd0:
 			if (!(port & 8))
 			{
-				s32_board.sound_irq_control[port & 3] = data;
+				SB.sound_irq_control[port & 3] = data;
 				update_sound_irq();
 			}
 			break;
 		default:
 			if (port == 0xf1)
-				s32_board.sound_spare = data;
+				SB.sound_spare = data;
 			break;
 	}
 }
@@ -143,17 +154,19 @@ bool s32_z80_map_pcm_sample_page(uint16_t source, uint16_t destination)
 	uint32_t source_offset;
 
 	if (source < 0xa000u || source > 0xbf00u || destination < 0xd000u || destination > 0xdf00u
-		|| (source & 0xffu) != 0 || (destination & 0xffu) != 0 || !s32_board.chips.pcm_memory_map_page)
+		|| (source & 0xffu) != 0 || (destination & 0xffu) != 0 || !SB.chips.pcm_memory_map_page)
 		return false;
 
-	source_offset = (uint32_t)s32_board.sound_bank * 0x2000u + (source & 0x1fffu);
+	source_offset = (uint32_t)SB.sound_bank * 0x2000u + (source & 0x1fffu);
 	if (source_offset > S32_SOUND_ROM_SIZE - 0x100u)
 		return false;
 
-	if (!s32_board.sound_rom || !s32_board.chips.pcm_memory_map_page(
-		destination & 0x0fffu, s32_board.sound_rom + source_offset))
+	if (!SB.sound_rom || !SB.chips.pcm_memory_map_page(
+		destination & 0x0fffu, SB.sound_rom + source_offset))
 		return false;
 #ifdef __PSP__
+	SB.pcm_pages_mapped++;
+#else
 	profile_pcm_pages_mapped++;
 #endif
 	return true;
@@ -161,12 +174,12 @@ bool s32_z80_map_pcm_sample_page(uint16_t source, uint16_t destination)
 
 void sound_pcm_page_profile_read_reset(uint32_t *rom_mapped_pages)
 {
-#ifdef __PSP__
+#ifndef __PSP__
 	if (rom_mapped_pages)
 		*rom_mapped_pages = profile_pcm_pages_mapped;
 	profile_pcm_pages_mapped = 0;
 #else
 	if (rom_mapped_pages)
-		*rom_mapped_pages = 0;
+		*rom_mapped_pages = 0;    /* (the ME's) */
 #endif
 }
