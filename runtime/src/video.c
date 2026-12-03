@@ -1369,9 +1369,10 @@ static int draw_layers(int mask);
 
 #ifdef __PSP__
 /* ---- tilemap layers the GE draws ----
-   NBG0-3 in their plainest state (no clip window, no row scroll or select, no flip, not zoomed) are 16x16 cells
-   on a grid that scrolls: each visible cell is one textured quad from the tile atlas, its pens colored by the
-   layer's palette table. A layer with any other state is rasterized by the CPU as before. */
+   NBG0-3 are 16x16 cells on a grid that scrolls: each visible cell is one textured quad from the tile atlas, its
+   pens colored by the layer's palette table. NBG2 and NBG3 are drawn this way in every state (row scroll, row select,
+   per-row windows, clip windows, flips: see gu_plan_bands); NBG0 and NBG1 with a clip window of more than 8
+   rectangles, or in states the planner below does not take, are still rasterized by the CPU. */
 typedef struct gu_tile_candidate
 {
 	uint16_t color, page, slot;
@@ -1414,8 +1415,13 @@ static void gu_axis_span(int64_t a, int64_t s, int64_t low, int64_t high, int *f
 	}
 }
 
-static s32_video_gu_tile gu_tiles[4][S32_VIDEO_GU_TILE_MAX];
-static s32_video_gu_tile_run gu_tile_runs[4][S32_VIDEO_GU_TILE_MAX];
+static s32_video_gu_tile gu_tiles[2][S32_VIDEO_GU_TILE_MAX];          /* NBG0 and NBG1 */
+static s32_video_gu_tile_run gu_tile_runs[2][S32_VIDEO_GU_TILE_MAX];
+/* NBG2 and NBG3 take their cells and runs from one pool, a layer after the other within a frame (reset before the
+   frame's layers are planned): a row-scrolled layer can need thousands of cells, and rarely both do */
+static s32_video_gu_tile gu_pool_tiles[S32_VIDEO_GU_BAND_TILE_MAX];
+static s32_video_gu_tile_run gu_pool_runs[S32_VIDEO_GU_TILE_MAX];
+static int gu_pool_tiles_used, gu_pool_runs_used;
 static s32_video_gu_tile_layer gu_tile_layers[4];
 static const s32_video_gu_tile_layer *gu_tile_surface_layers[LAYERS];   /* this frame's, by layer */
 static uint32_t gu_tile_surface_hash[LAYERS];
@@ -1446,6 +1452,304 @@ static int gu_tile_compare(const void *a, const void *b)
 	return 0;
 }
 
+/* ---- NBG2 and NBG3 in bands ----
+   Row by row, NBG2 and NBG3 can take their source column (row scroll) and source row (row select) from the line
+   table, and their clip windows can differ from row to row. The picture is cut into bands: runs of screen rows with
+   the same source column offset, the same drawn spans, and source rows that follow one another (+1 a row, -1 with
+   the picture flipped vertically). A band is the plain layer, 1 texel to 1 pixel, seen through its rows and spans, so
+   its cells become quads cropped to them (a crop is a shift of the texture coordinates) and every pixel of the
+   picture is in exactly one quad: nothing is drawn twice, which a blended layer needs. The quads are grouped by
+   (color, page) with a counting pass: thousands of them would be slow to sort. */
+typedef struct gu_band
+{
+	int16_t y0, y1;             /* the screen rows [y0, y1) */
+	int16_t a;                  /* the source pixel at screen column 0, 0-1023 (the picture flipped: falling as the column rises) */
+	int16_t source;             /* the source row at y0, 0-511; the later rows follow it by +1 or -1 */
+	uint16_t span_count;
+	uint16_t spans[9][2];       /* the screen columns [first, end) drawn */
+} gu_band;
+
+typedef struct gu_group         /* the quads of one color on one atlas page */
+{
+	uint16_t key;               /* color << 4 | page */
+	uint16_t count, offset, fill;
+} gu_group;
+
+static int gu_group_compare(const void *a, const void *b)
+{
+	const gu_group *left = (const gu_group *)a;
+	const gu_group *right = (const gu_group *)b;
+
+	return (int)left->key - (int)right->key;
+}
+
+/* The columns of row 'y' the layer is drawn in, as the CPU raster's draw_row takes them: up to 9 spans */
+static int gu_row_spans(int y, bool clipped, bool first_drawn, int width, uint16_t spans[9][2])
+{
+	uint8_t covered[S32_VIDEO_MAX_WIDTH];
+	const uint16_t *runs;
+	bool drawn = first_drawn;
+	int n = 0;
+
+	if (!clipped)
+	{
+		spans[0][0] = 0;
+		spans[0][1] = (uint16_t)width;
+		return 1;
+	}
+	runs = video.runs.lists[video.runs.list_of_row[y]];
+	memset(covered, 0, sizeof(covered));
+	for (;; runs++, drawn = !drawn)
+	{
+		const int end = runs[1] < WIDTH ? runs[1] : WIDTH;
+		const int first = runs[0];
+
+		if (first < end)
+			memset(covered + first, drawn ? 1 : 0, (size_t)(end - first));
+		if (runs[1] > video.visible.right)
+			break;
+	}
+	for (int x = 0; x < width && n < 9; x++)
+		if (covered[x])
+		{
+			int e = x;
+
+			while (e < width && covered[e])
+				e++;
+			spans[n][0] = (uint16_t)x;
+			spans[n][1] = (uint16_t)e;
+			n++;
+			x = e;
+		}
+	return n;
+}
+
+/* NBG 'number' (2 or 3) as a GE tile layer in bands. x0 is the source pixel at screen column 0 before the row's
+   offset (flip included), y_scroll the layer's source row at screen row 0 before the picture's flip. It does not
+   refuse a state of the layer; a layer with more quads than the pool has loses the surplus (groups that do not fit
+   are dropped whole). */
+static const s32_video_gu_tile_layer *gu_plan_bands(int number, const int pages[4], int bank, bool flip_x, bool flip_y,
+	int x0, int y_scroll, bool row_scroll, bool row_select, uint16_t line_control, uint32_t *hash_out)
+{
+	static gu_band bands[S32_VIDEO_HEIGHT];
+	static gu_group groups[S32_VIDEO_GU_TILE_MAX];
+	static uint16_t group_of_key[8192];       /* group number + 1 by key; all 0 outside this function */
+	const uint8_t *atlas = s32_tile_atlas();
+	const uint32_t table = (uint32_t)(line_control >> 10) * 0x400 + 0x100 * (uint32_t)(number - 2);
+	const bool clipped = bit(video_register(0x02), 11 + number);
+	const bool first_drawn = find_clip_runs(clipped, bit(video_register(0x02), 6 + number),
+		(video_register(0x06) >> (4 * number)) & 0x0f, &video.runs);
+	const int width = video.visible.right + 1;
+	const int dir = flip_y ? -1 : 1;
+	const int tile_room = S32_VIDEO_GU_BAND_TILE_MAX - gu_pool_tiles_used;
+	const int run_room = S32_VIDEO_GU_TILE_MAX - gu_pool_runs_used;
+	s32_video_gu_tile *tiles = gu_pool_tiles + gu_pool_tiles_used;
+	s32_video_gu_tile_run *runs = gu_pool_runs + gu_pool_runs_used;
+	const uint16_t *lut;
+	int band_count = 0;
+	int group_count = 0;
+	int tile_count = 0;
+	int run_count = 0;
+	int prev_source = 0;
+	uint32_t hash = 2166136261u;
+
+	if (!atlas)
+		return gu_reject(1);
+	for (int y = video.visible.top; y <= video.visible.bottom; y++)
+	{
+		const int line = flip_y ? video.visible.bottom - y : y;
+		const int a = (x0 + (row_scroll ? (int)(video_word(table + (uint32_t)line) & 0x3ffu) : 0)) & 0x3ff;
+		const int source = row_select ? (y_scroll + (int)video_word(table + 0x200u + (uint32_t)line)) & 0x1ff
+			: (y_scroll + line) & 0x1ff;
+		uint16_t spans[9][2];
+		const int span_count = gu_row_spans(y, clipped, first_drawn, width, spans);
+		gu_band *band = band_count > 0 ? &bands[band_count - 1] : NULL;
+
+		if (band && band->a == a && source == ((prev_source + dir) & 0x1ff) && (int)band->span_count == span_count &&
+			memcmp(band->spans, spans, (size_t)span_count * sizeof(spans[0])) == 0)
+			band->y1 = (int16_t)(y + 1);
+		else
+		{
+			band = &bands[band_count++];
+			band->y0 = (int16_t)y;
+			band->y1 = (int16_t)(y + 1);
+			band->a = (int16_t)a;
+			band->source = (int16_t)source;
+			band->span_count = (uint16_t)span_count;
+			memcpy(band->spans, spans, (size_t)span_count * sizeof(spans[0]));
+		}
+		prev_source = source;
+	}
+	lut = gu_prepare_layer_lut(LAYER_NBG0 + number);
+	if (!lut)
+		return gu_reject(5);
+
+	/* pass 0 counts the quads of each (color, page); between the passes the groups are put in order and given their
+	   place in the pool; pass 1 writes the quads there */
+	for (int pass = 0; pass < 2; pass++)
+	{
+		if (pass == 1)
+		{
+			qsort(groups, (size_t)group_count, sizeof(groups[0]), gu_group_compare);
+			for (int g = 0; g < group_count; g++)
+			{
+				gu_group *item = &groups[g];
+
+				group_of_key[item->key] = (uint16_t)(g + 1);
+				item->fill = 0;
+				if (item->count == 0)       /* its cells fell outside every span */
+					item->offset = 0xffffu;
+				else if (run_count < run_room && tile_count + (int)item->count <= tile_room)
+				{
+					item->offset = (uint16_t)tile_count;
+					tile_count += item->count;
+					runs[run_count].color = (uint16_t)(item->key >> 4);
+					runs[run_count].page = (uint16_t)(item->key & 15u);
+					runs[run_count].first = item->offset;
+					runs[run_count].count = item->count;
+					run_count++;
+				}
+				else
+					item->offset = 0xffffu;
+			}
+		}
+		for (int index = 0; index < band_count; index++)
+		{
+			const gu_band *band = &bands[index];
+			const int rows = band->y1 - band->y0;
+			const int source = band->source;
+			const int a = band->a;
+			const int low_source = dir > 0 ? source : source - (rows - 1);
+			const int high_source = dir > 0 ? source + rows - 1 : source;
+			const int low_pixel = flip_x ? a - (width - 1) : a;
+			const int high_pixel = flip_x ? a : a + (width - 1);
+
+			for (int row = low_source >> 4; row <= high_source >> 4; row++)
+			{
+				const unsigned v = (unsigned)(row * 16) & 0x1ffu;
+				const int cy0 = dir > 0 ? band->y0 + 16 * row - source : band->y0 + source - 16 * row - 15;
+				const int ny0 = cy0 > band->y0 ? cy0 : band->y0;
+				const int ny1 = cy0 + 16 < band->y1 ? cy0 + 16 : band->y1;
+
+				for (int column = low_pixel >> 4; column <= high_pixel >> 4; column++)
+				{
+					const unsigned map_column = ((unsigned)(column * 16) & 0x3ffu) >> 4;
+					const int page = pages[((v >> 8) & 1u) * 2u + (map_column >> 5)];
+					const uint32_t cell_index = (uint32_t)page * 512u + ((v >> 4) & 15u) * 32u + (map_column & 31u);
+					const uint16_t cell = own_cell_marks && own_cell_marks[cell_index] ? own_cell_words[cell_index] : video_word(cell_index);
+					const uint32_t tile = ((uint32_t)bank << 13 | (cell & 0x1fffu)) & 0x3fffu;    /* 16384 tiles */
+					const unsigned key = (((unsigned)(cell >> 4) & 0x1ffu) << 4) | (unsigned)(tile >> 10);
+					const int cx0 = flip_x ? a - column * 16 - 15 : column * 16 - a;
+					gu_group *group = NULL;
+
+					if (s32_video_cell_blank(cell))
+						continue;
+					if (pass == 0)
+					{
+						if (group_of_key[key] == 0)
+						{
+							if (group_count >= S32_VIDEO_GU_TILE_MAX)
+								continue;
+							groups[group_count].key = (uint16_t)key;
+							groups[group_count].count = 0;
+							group_of_key[key] = (uint16_t)(++group_count);
+						}
+						group = &groups[group_of_key[key] - 1];
+					}
+					else
+					{
+						if (group_of_key[key] == 0)
+							continue;
+						group = &groups[group_of_key[key] - 1];
+						if (group->offset == 0xffffu)
+							continue;
+					}
+					for (unsigned k = 0; k < band->span_count; k++)
+					{
+						const int nx0 = cx0 > band->spans[k][0] ? cx0 : band->spans[k][0];
+						const int nx1 = cx0 + 16 < band->spans[k][1] ? cx0 + 16 : band->spans[k][1];
+
+						if (nx0 >= nx1 || ny0 >= ny1)
+							continue;
+						if (pass == 0)
+							group->count++;
+						else
+						{
+							const bool tile_flip_x = ((cell & 0x4000u) != 0) != flip_x;
+							const bool tile_flip_y = ((cell & 0x8000u) != 0) != (dir < 0);
+							const unsigned slot = tile & 1023u;
+							const int ub = (int)(slot & 31u) * 16;
+							const int vb = (int)(slot >> 5) * 16;
+							const int du0 = nx0 - cx0, du1 = nx1 - cx0;
+							const int dv0 = ny0 - cy0, dv1 = ny1 - cy0;
+							s32_video_gu_tile *out = &tiles[group->offset + group->fill++];
+
+							out->x = (int16_t)nx0;
+							out->y = (int16_t)ny0;
+							out->w = (int16_t)(nx1 - nx0);
+							out->h = (int16_t)(ny1 - ny0);
+							out->u0 = (uint16_t)(tile_flip_x ? ub + 16 - du0 : ub + du0);
+							out->u1 = (uint16_t)(tile_flip_x ? ub + 16 - du1 : ub + du1);
+							out->v0 = (uint16_t)(tile_flip_y ? vb + 16 - dv0 : vb + dv0);
+							out->v1 = (uint16_t)(tile_flip_y ? vb + 16 - dv1 : vb + dv1);
+						}
+					}
+				}
+			}
+		}
+	}
+	for (int r = 0; r < run_count; r++)
+	{
+		hash = (hash ^ runs[r].color) * 16777619u;
+		hash = (hash ^ runs[r].page) * 16777619u;
+		for (unsigned k = 0; k < runs[r].count; k++)
+		{
+			const s32_video_gu_tile *t = &tiles[runs[r].first + k];
+
+			hash = (hash ^ (uint32_t)(uint16_t)t->x) * 16777619u;
+			hash = (hash ^ (uint32_t)(uint16_t)t->y) * 16777619u;
+			hash = (hash ^ (uint32_t)(uint16_t)t->w) * 16777619u;
+			hash = (hash ^ (uint32_t)(uint16_t)t->h) * 16777619u;
+			hash = (hash ^ t->u0) * 16777619u;
+			hash = (hash ^ t->v0) * 16777619u;
+			hash = (hash ^ t->u1) * 16777619u;
+			hash = (hash ^ t->v1) * 16777619u;
+		}
+	}
+	for (int g = 0; g < group_count; g++)
+		group_of_key[groups[g].key] = 0;
+	gu_tile_layers[number].lut = lut;
+	gu_tile_layers[number].atlas = atlas;
+	gu_tile_layers[number].tiles = tiles;
+	gu_tile_layers[number].runs = runs;
+	gu_tile_layers[number].run_count = run_count;
+	gu_tile_layers[number].clip_count = 0;
+	gu_pool_tiles_used += tile_count;
+	gu_pool_runs_used += run_count;
+	gu_tile_layers_drawn++;
+	gu_tile_cells_drawn += (uint64_t)tile_count;
+	*hash_out = hash ? hash : 1u;
+	return &gu_tile_layers[number];
+}
+
+/* A layer that draws nothing (its clip windows leave no pixel) */
+static const s32_video_gu_tile_layer *gu_empty_tile_layer(int number, uint32_t *hash_out)
+{
+	const uint16_t *lut = gu_prepare_layer_lut(LAYER_NBG0 + number);
+
+	if (!lut)
+		return gu_reject(5);
+	gu_tile_layers[number].lut = lut;
+	gu_tile_layers[number].atlas = s32_tile_atlas();
+	gu_tile_layers[number].tiles = gu_pool_tiles + gu_pool_tiles_used;
+	gu_tile_layers[number].runs = gu_pool_runs + gu_pool_runs_used;
+	gu_tile_layers[number].run_count = 0;
+	gu_tile_layers[number].clip_count = 0;
+	gu_tile_layers_drawn++;
+	*hash_out = 1u;
+	return &gu_tile_layers[number];
+}
+
 /* NBG 'number' as a GE tile layer, or NULL: the frame needs the CPU raster for it */
 static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *hash_out)
 {
@@ -1459,8 +1763,11 @@ static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *h
 	int run_count = 0;
 	uint32_t hash = 2166136261u;
 	const uint16_t *lut;
-	s32_video_gu_tile *tiles = gu_tiles[number];
-	s32_video_gu_tile_run *runs = gu_tile_runs[number];
+	s32_video_gu_tile *tiles = number < 2 ? gu_tiles[number] : gu_pool_tiles + gu_pool_tiles_used;
+	s32_video_gu_tile_run *runs = number < 2 ? gu_tile_runs[number] : gu_pool_runs + gu_pool_runs_used;
+	const int tile_room = number < 2 ? S32_VIDEO_GU_TILE_MAX : S32_VIDEO_GU_BAND_TILE_MAX - gu_pool_tiles_used;
+	const int run_room = number < 2 ? S32_VIDEO_GU_TILE_MAX : S32_VIDEO_GU_TILE_MAX - gu_pool_runs_used;
+	const int tile_limit = tile_room < S32_VIDEO_GU_TILE_MAX ? tile_room : S32_VIDEO_GU_TILE_MAX;
 
 	int64_t ax, sx, ay, sy;          /* source = a + screen * s, 12.20, per axis */
 	const int width = video.visible.right + 1;
@@ -1474,18 +1781,25 @@ static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *h
 	if (number >= 2)
 	{
 		const uint16_t line_control = video_register(0x04);
+		/* as draw_scrolled has them: a layer whose line-window bit is set has no row scroll or select */
+		const bool line_windows = bit(line_control, number + 2);
+		const bool row_scroll = bit(line_control, number - 2) && !line_windows;
+		const bool row_select = bit(line_control, number) && !line_windows;
+		int y_scroll;
 
-		if (bit(line_control, number - 2) || bit(line_control, number) || bit(line_control, number + 2))
-			return gu_reject(2);                                   /* row scroll, row select or line windows */
 		sx = flip_x ? -(int64_t)(1 << 20) : (int64_t)(1 << 20);
 		sy = flip_y ? -(int64_t)(1 << 20) : (int64_t)(1 << 20);
 		x0 = (video_register(0x12 + 8 * (uint32_t)number) & 0x3ff) - (video_register(0x30 + 4 * (uint32_t)number) & 0x1ff)
 			- video.side;
 		y0 = video_register(0x16 + 8 * (uint32_t)number) & 0x1ff;
+		y_scroll = y0;
 		if (flip_x)
 			x0 += video.visible.right + video.visible.left;
 		if (flip_y)
 			y0 += video.visible.bottom;
+		if (row_scroll || row_select)
+			return gu_plan_bands(number, pages, bank, flip_x, flip_y, x0, y_scroll, row_scroll, row_select, line_control,
+				hash_out);
 		ax = ((int64_t)x0 * 1048576) & 0x3fffffffLL;
 		ay = ((int64_t)y0 * 1048576) & 0x1fffffffLL;
 	}
@@ -1580,7 +1894,12 @@ static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *h
 				for (int k = 0; k < open_count; k++)
 				{
 					if (clip_count >= S32_VIDEO_GU_CLIP_MAX)
+					{
+						if (number >= 2)       /* too many rectangles to scissor: the bands crop the quads instead */
+							return gu_plan_bands(number, pages, bank, flip_x, flip_y, x0, y0 - (flip_y ? video.visible.bottom : 0),
+								false, false, video_register(0x04), hash_out);
 						return gu_reject(3);
+					}
 					clip[clip_count].x0 = (int16_t)open_first[k][0];
 					clip[clip_count].x1 = (int16_t)open_first[k][1];
 					clip[clip_count].y0 = (int16_t)open_row;
@@ -1602,7 +1921,11 @@ static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *h
 			}
 		}
 		if (clip_count == 0)
+		{
+			if (number >= 2)
+				return gu_empty_tile_layer(number, hash_out);      /* clipped away entirely: nothing to draw */
 			return gu_reject(4);                                   /* clipped away entirely: let the raster say so */
+		}
 	}
 	lut = gu_prepare_layer_lut(LAYER_NBG0 + number);
 	if (!lut)
@@ -1641,7 +1964,7 @@ static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *h
 				gu_axis_span(ay, sy, row * 16 * 1048576, (row * 16 + 16) * 1048576, &cy0, &cy1);
 				if (cx1 <= cx0 || cy1 <= cy0 || cx1 <= 0 || cx0 >= width || cy1 <= 0 || cy0 >= HEIGHT)
 					continue;
-				if (count >= S32_VIDEO_GU_TILE_MAX)
+				if (count >= tile_limit)
 				{
 					if (zoomed)
 						return gu_reject(7);
@@ -1677,6 +2000,11 @@ static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *h
 		out->v1 = in->flip_y ? v : (uint16_t)(v + 16u);
 		if (run_count == 0 || runs[run_count - 1].color != in->color || runs[run_count - 1].page != in->page)
 		{
+			if (run_count >= run_room)
+			{
+				count = i;       /* the pool has no room for another run: the rest of the cells are dropped */
+				break;
+			}
 			runs[run_count].color = in->color;
 			runs[run_count].page = in->page;
 			runs[run_count].first = (uint16_t)i;
@@ -1708,6 +2036,11 @@ static const s32_video_gu_tile_layer *gu_plan_tile_layer(int number, uint32_t *h
 		hash = (hash ^ (uint32_t)(uint16_t)clip[i].y0) * 16777619u;
 		hash = (hash ^ (uint32_t)(uint16_t)clip[i].x1) * 16777619u;
 		hash = (hash ^ (uint32_t)(uint16_t)clip[i].y1) * 16777619u;
+	}
+	if (number >= 2)
+	{
+		gu_pool_tiles_used += count;
+		gu_pool_runs_used += run_count;
 	}
 	gu_tile_layers_drawn++;
 	gu_tile_cells_drawn += (uint64_t)count;
@@ -4315,6 +4648,8 @@ void s32_video_draw_frame(void)
 		/* NBG layers the GE draws from the atlas are not rasterized: they leave the raster cache's masks */
 		gu_ge_mask = 0;
 		memset(gu_tile_surface_layers, 0, sizeof(gu_tile_surface_layers));
+		gu_pool_tiles_used = 0;
+		gu_pool_runs_used = 0;
 		if (gu_compositor != NULL)
 			for (int number = 0; number < 4; number++)
 				if (layer_mask & (1 << (LAYER_NBG0 + number)))

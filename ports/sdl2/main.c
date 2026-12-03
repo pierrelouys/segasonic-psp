@@ -1057,22 +1057,45 @@ static bool psp_gu_upload_layer_locked(const s32_video_gu_frame *frame,
             uint32_t row_hash = 2166136261u;
             int x = 0;
 
-            for (; x + 3 < count; x += 4)
+            /* Most rows of most layers are empty: find that out with plain ORs (two pixels per load), and only hash
+               a row that has something in it. */
+            if ((((uintptr_t)in) & 3u) == 0)
             {
-                const unsigned a = in[x] & 0x1fffu, b = in[x + 1] & 0x1fffu, c = in[x + 2] & 0x1fffu, d = in[x + 3] & 0x1fffu;
+                const uint32_t *wide = (const uint32_t *)(const void *)in;
+                const int words = count >> 1;
+                uint32_t acc = 0;
+                int w = 0;
 
-                any |= a | b | c | d;
-                row_hash = (row_hash ^ a) * 16777619u;
-                row_hash = (row_hash ^ b) * 16777619u;
-                row_hash = (row_hash ^ c) * 16777619u;
-                row_hash = (row_hash ^ d) * 16777619u;
+                for (; w + 3 < words; w += 4)
+                    acc |= wide[w] | wide[w + 1] | wide[w + 2] | wide[w + 3];
+                for (; w < words; w++)
+                    acc |= wide[w];
+                if (count & 1)
+                    acc |= in[count - 1];
+                any = (acc | (acc >> 16)) & 0x1fffu;
             }
-            for (; x < count; x++)
+            else
             {
-                const unsigned a = in[x] & 0x1fffu;
+                unsigned acc = 0;
 
-                any |= a;
-                row_hash = (row_hash ^ a) * 16777619u;
+                for (; x < count; x++)
+                    acc |= in[x];
+                any = acc & 0x1fffu;
+                x = 0;
+            }
+            if (any != 0)
+            {
+                for (; x + 3 < count; x += 4)
+                {
+                    const unsigned a = in[x] & 0x1fffu, b = in[x + 1] & 0x1fffu, c = in[x + 2] & 0x1fffu, d = in[x + 3] & 0x1fffu;
+
+                    row_hash = (row_hash ^ a) * 16777619u;
+                    row_hash = (row_hash ^ b) * 16777619u;
+                    row_hash = (row_hash ^ c) * 16777619u;
+                    row_hash = (row_hash ^ d) * 16777619u;
+                }
+                for (; x < count; x++)
+                    row_hash = (row_hash ^ (in[x] & 0x1fffu)) * 16777619u;
             }
             if (any != 0)
             {
@@ -1102,6 +1125,19 @@ static bool psp_gu_upload_layer_locked(const s32_video_gu_frame *frame,
                 psp_gu_layer_rows_uploaded++;
                 continue;
             }
+        }
+        if (backdrop)
+        {
+            /* A backdrop row is one colour: when this row already holds that pen (and the palette key did not
+               change, which refills everything), it is neither rewritten nor flushed. */
+            const unsigned pen = in[0] & 0x3fffu;
+
+            if (!key_changed && !cache->row_empty[y] && cache->row_hash[y] == pen)
+            {
+                psp_gu_layer_rows_skipped++;
+                continue;
+            }
+            cache->row_hash[y] = pen;
         }
         cache->row_empty[y] = 0;
         if (backdrop)

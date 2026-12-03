@@ -56,7 +56,11 @@ void s32_video_set_cells(const uint16_t *words, const uint8_t *marks);
    for frame features it cannot represent exactly; the reference software mixer then runs. */
 /* A tilemap layer the GE draws itself from the tile atlas (s32_tile_atlas): one 16x16 cell is one textured quad
    (flips are reversed texture coordinates), and its color picks 16 entries of the layer's palette table. */
-#define S32_VIDEO_GU_TILE_MAX 2048
+#define S32_VIDEO_GU_TILE_MAX 2048          /* cells of a plainly scrolled layer, and runs of any layer */
+/* NBG2 and NBG3 share one pool of this many cells: a layer with row scroll, row select or per-row windows is cut
+   into bands of rows (one source offset each) and a band's cells are quads cropped to its rows and spans; a layer
+   with a different offset on every row of a 416 pixel picture needs 224 * 27 = 6048 of them */
+#define S32_VIDEO_GU_BAND_TILE_MAX 6144
 typedef struct s32_video_gu_tile
 {
 	int16_t x, y;           /* the cell's top left on screen (may lie partly outside it) */

@@ -7,6 +7,16 @@ work after V37 was only partly numbered.
 
 ## V38 and later
 
+- **NBG2 and NBG3 on the GE in every state.** A layer with row scroll, row select, per-row clip windows, or more clip rectangles than
+  the scissor takes is no longer sent to the CPU raster (the stages' sine tables and the title's sky wave are NBG2 row scroll; those
+  frames were the "row scroll/select/line windows" refusals, 116 and 168 of them in the two slowest reports, with 2.7 to 6.8 ms/frame
+  of layer work). The picture is cut into bands of screen rows that share a source column offset, the same drawn spans and source
+  rows that follow each other; each band's cells are quads cropped to its rows and spans (1 texel to 1 pixel, so a crop only moves
+  the texture coordinates), so every pixel is in exactly one quad and a blended layer is not blended twice. Quads are grouped by
+  (color, page) with a counting pass, not a sort. NBG2 and NBG3 share a pool of 6144 cells (224 rows of a 416-pixel picture at 27
+  cells a row is 6048); a layer that outgrows it loses the surplus groups instead of falling back. A layer whose windows leave no pixel
+  draws nothing. The geometry was checked against a model of the CPU row path (flips, row scroll, row select, wave/step/random
+  tables). Not compiled or run yet.
 - **Widescreen by default.** The PSP build starts in WIDE (`wide = yes` in the `segasonic.ini` it creates), because the PSP's screen
   is 16:9; the picture is fitted to 398 x 224 on the 480 x 272 screen with its aspect ratio kept. SELECT+L toggles it.
 - **Sound scheduler.** `time_passes` returns before reading the system clock when the Z80 is already ahead and nothing has to run

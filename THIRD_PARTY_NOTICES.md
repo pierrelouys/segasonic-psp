@@ -7,7 +7,7 @@
 | SDL2 | linked from PSPDEV (`$PSPDEV/psp/lib`), not in this repository | zlib |
 | PSPSDK libraries | linked from PSPDEV | their own licences |
 
-The earlier PSP port this work started from was shared by SotaSpace.
+The earlier PSP port this work started from was shared by someone whose name is not recorded in this repository.
 
 *SegaSonic The Hedgehog* is (c) Sega. No ROM data and no game assets are in this repository or in any release; the PSP's `assets/`
 folder is made on your own computer from your own ROM set.

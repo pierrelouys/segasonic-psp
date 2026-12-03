@@ -662,7 +662,7 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
         /* the runs of the next (up to) 16 colors share one palette */
         uint8_t *raw = (uint8_t *)gu_alloc(256u * sizeof(uint16_t) + 16u);
         uint16_t *clut;
-        uint8_t slots[S32_VIDEO_GU_TILE_MAX];
+        static uint8_t slots[S32_VIDEO_GU_TILE_MAX];
         int colors = 0;
         int end = run;
         uint16_t last_color = 0;
@@ -696,7 +696,7 @@ bool s32_psp_video_draw_tile_layer(const void *description, unsigned alpha)
             const s32_video_gu_tile_run *item = &layer->runs[i];
             tile_vertex *vertices;
 
-            if (item->page >= 16 || item->count == 0 || (unsigned)item->first + item->count > S32_VIDEO_GU_TILE_MAX)
+            if (item->page >= 16 || item->count == 0 || (unsigned)item->first + item->count > S32_VIDEO_GU_BAND_TILE_MAX)
                 return false;
             vertices = (tile_vertex *)gu_alloc(sizeof(tile_vertex) * 2u * item->count);
             if (!vertices)
