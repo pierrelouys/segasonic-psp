@@ -13,7 +13,9 @@ ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd -P)"
 MODE="${1:---push}"
 PORT="${PSPLINK_PORT:-10000}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)}"
-HOST_DIR="${PSPLINK_HOST_DIR:-$ROOT/dist/psplink}"
+# PROJECT_PSPLINK_YYYYMMDD at the repo root (build.sh passes the same name), 31 characters at most
+_suffix="_PSPLINK_$(date +%Y%m%d)"
+HOST_DIR="${PSPLINK_HOST_DIR:-$ROOT/${_PSPLINK_PROJECT:-SEGASONIC}${_suffix}}"
 BUILD_DIR="${PSPLINK_BUILD_DIR:-$ROOT/build/psp}"
 BIN_DIR="$ROOT/build/bin"          # SONIC_BIN_DIR: the ELF, the PRX and assets/ land here
 APP_NAME="SegaSonic"
@@ -219,7 +221,7 @@ fi
 say "$APP_NAME launch requested. Assets are host0:/assets/; the unstripped ELF is beside the PRX."
 if [[ "$MODE" == "--shell" ]]; then
   # PSPLINK prints an exception (registers, PC, backtrace) to its shell, not to the game's output, so a
-  # crash is only visible here. Resolve the PC with: psp-addr2line -f -e dist/psplink/SegaSonic.elf <pc>
+  # crash is only visible here. Resolve the PC with: psp-addr2line -f -e <PSPLink folder>/SegaSonic.elf <pc>
   tail -n +1 -F "$APP_LOG" &
   LOG_TAIL_PID=$!
   say "Opening pspsh (type 'exit' to quit; this also stops usbhostfs_pc). 'help' lists the commands."

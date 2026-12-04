@@ -5,6 +5,7 @@ rom/
 # Everything extracted or generated from the ROM: assets, program images, listings, generated C
 assets/
 build/
+SEGASONIC_[0-9]*/
 
 __pycache__/
 
@@ -13,3 +14,4 @@ __pycache__/
 .claude/scheduled_tasks.lock
 SEGASONIC/
 dist/
+SEGASONIC_PSPLINK_[0-9]*/

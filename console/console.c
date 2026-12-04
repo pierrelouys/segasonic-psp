@@ -553,9 +553,9 @@ static const char *const option_names[OPTION_COUNT] = {
    (the Switch), but where they may need putting right (SEGASONIC_CONTROLS_PAGE: a handheld's own buttons) */
 static const int main_options[] = {
 #if defined(SEGASONIC_HANDHELD) && defined(SEGASONIC_CONTROLS_PAGE)
-	OPTION_DIFFICULTY, OPTION_VITALITY, OPTION_CONTINUES, OPTION_CONTROLS, OPTION_VOLUME,
+	OPTION_DIFFICULTY, OPTION_VITALITY, OPTION_CONTINUES, OPTION_PIXELS, OPTION_WIDE, OPTION_CONTROLS, OPTION_VOLUME,
 #elif defined(SEGASONIC_HANDHELD)
-	OPTION_DIFFICULTY, OPTION_VITALITY, OPTION_CONTINUES, OPTION_VOLUME,
+	OPTION_DIFFICULTY, OPTION_VITALITY, OPTION_CONTINUES, OPTION_PIXELS, OPTION_WIDE, OPTION_VOLUME,
 #else
 	OPTION_DIFFICULTY, OPTION_VITALITY, OPTION_CONTINUES, OPTION_VIDEO, OPTION_CONTROLS, OPTION_VOLUME,
 #endif
@@ -637,6 +637,13 @@ static void option_value(int option, char *text)
 		strcpy(text, console_window_settings.wide ? "< 16:9 >" : "< OFF >");
 		return;
 	case OPTION_PIXELS:
+#ifdef __PSP__
+		{
+			static const char *const filters[6] = { "< SHARP >", "< BILINEAR >", "< SOFT >", "< SOFTER >", "< SUPER >", "< ULTRA >" };
+			strcpy(text, filters[(unsigned)console_window_settings.psp_filter % 6u]);
+			return;
+		}
+#endif
 		strcpy(text, console_window_settings.crt ? "< CRT >" : console_window_settings.bilinear ? "< BILINEAR >"
 			: console_window_settings.smooth ? "< SMOOTH >" : "< SHARP >");
 		return;
@@ -776,6 +783,11 @@ static void change_option(int option, int step)
 		console_window_settings.changed = true;
 		break;
 	case OPTION_PIXELS:
+#ifdef __PSP__
+		console_window_settings.psp_filter = (console_window_settings.psp_filter + step + 6) % 6;
+		console_window_settings.changed = true;
+		break;
+#endif
 		/* SHARP, SMOOTH, BILINEAR, CRT, round */
 		pixels = console_window_settings.crt ? 3 : console_window_settings.bilinear ? 2
 			: console_window_settings.smooth ? 1 : 0;

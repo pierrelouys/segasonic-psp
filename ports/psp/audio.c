@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 #include "audio.h"
+#include "psp_log.h"
 
 #include <pspaudio.h>
 #include <stdio.h>
@@ -38,7 +39,7 @@ static int psp_audio_output(const int16_t *samples)
 		return 0;
 	}
 
-	fprintf(stderr, "PSP audio output failed: 0x%08X\n", (unsigned int)result);
+	S32_LOG( "PSP audio output failed: 0x%08X\n", (unsigned int)result);
 	sceAudioChRelease(channel);
 	channel = -1;
 	fifo_frames = 0;
@@ -101,7 +102,7 @@ void psp_audio_resume(void)
 		channel = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, PSP_AUDIO_BLOCK_FRAMES, PSP_AUDIO_FORMAT_STEREO);
 		output_index = 0;
 		if (channel < 0)
-			fprintf(stderr, "PSP audio channel could not be reserved: 0x%08X\n", (unsigned int)channel);
+			S32_LOG( "PSP audio channel could not be reserved: 0x%08X\n", (unsigned int)channel);
 	}
 	fifo_frames = 0;
 }

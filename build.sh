@@ -1,21 +1,31 @@
 #!/usr/bin/env bash
 # Build script for the SegaSonic PSP port. CMake does the building (ports/psp/psp.cmake); this drives it.
 #
-#   ./build.sh            build EBOOT.PBP and assets/ in build/bin/
-#   ./build.sh all        build, package SEGASONIC/, then run the build through PSPLink
-#   ./build.sh release    build and package SEGASONIC/, no PSPLink
-#   ./build.sh clean      remove build/, SEGASONIC/ and dist/
+#   bash build.sh            build one target: SegaSonic, the debug build (logging on) and its PSPLink PRX
+#   bash build.sh all        build every target (debug and release), package the release, then run PSPLink
+#   bash build.sh release    build the release target only (logging off), package it, no PSPLink
+#   bash build.sh clean      remove build/ and both folders
 #
+# One CMake configuration and one build/psp tree serve every target: the libraries are compiled once, and
+# only the two frontend files that log (ports/sdl2/main.c, ports/psp/audio.c) are compiled again for the release,
+# with S32_LOGGING=0. What differs after that is the link: a PRX for PSPLink, a plain stripped ELF for the release.
+#
+# The release folder sits at the repo root: PROJECT_YYYYMMDD, never more than 31 characters, flat, with its own
+# README, LICENSE and THIRD_PARTY_NOTICES.md. The PRX is for PSPLink only and is never in it.
+# The PSPLink folder, PROJECT_PSPLINK_YYYYMMDD at the repo root, is host0:/ (PRX, ELF, assets/); "all" fills it and runs it.
 # Needs the PSPDEV toolchain, cmake, xxd, python3, a native C compiler and the ROM set in rom/ (or SONIC_ROM=/path).
-# The release never contains game data: assets/ is made from your own ROM set.
+# assets/ is made from your own ROM set on your own computer and copied into both folders.
 set -Eeuo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 cd "$ROOT"
 WHAT="${1:-psp}"
+PROJECT="SEGASONIC"
+# (single platform here; a multiplatform project would use ${PROJECT}_PSP)
+STAMP="$(date +%Y%m%d)"
+NAME_MAX=31
 BUILD_DIR="$ROOT/build/psp"
 BIN_DIR="$ROOT/build/bin"
-RELEASE="$ROOT/SEGASONIC"
 JOBS="${JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)}"
 
 die() { echo "build.sh: $*" >&2; exit 1; }
@@ -40,27 +50,46 @@ build_psp() {
         -DSONIC_BIN_DIR="$BIN_DIR")
     [ -n "${SONIC_ROM:-}" ] && args+=(-DSONIC_ROM="$SONIC_ROM")
     cmake "${args[@]}"
-    cmake --build "$BUILD_DIR" --target SegaSonic -j"$JOBS"
+    cmake --build "$BUILD_DIR" --target "$@" -j"$JOBS"
 }
 
-# Release folder: the install tree itself, without game data and without the PRX (that is for PSPLink only).
+# PROJECT_YYYYMMDD, and PROJECT_PSPLINK_YYYYMMDD for the PSPLink folder ("PSPLINK" stays on a single-platform
+# project: it tells the two folders apart). The project part is cut so that neither goes over NAME_MAX characters.
+folder_name() {
+    local suffix="$1_$STAMP"
+    [ -n "$1" ] && suffix="_$suffix" || suffix="_$STAMP"
+    echo "${PROJECT:0:$((NAME_MAX - ${#suffix}))}$suffix"
+}
+release_name() { folder_name ""; }
+psplink_name() { folder_name "PSPLINK"; }
+
+# The game's assets/ (made from the ROM set by the build) go beside the EBOOT / PRX in both folders.
+copy_assets() {
+    [ -d "$BIN_DIR/assets" ] || die "assets/ was not produced: $BIN_DIR/assets (check the ROM set in rom/ or SONIC_ROM)"
+    rm -rf "$1/assets"
+    mkdir -p "$1/assets"
+    cp -a "$BIN_DIR/assets/." "$1/assets/"
+}
+
+# Release folder: flat, with the assets/ the game needs and without the PRX (that is for PSPLink only).
 package_release() {
-    local eboot=""
-    for f in "$BIN_DIR/EBOOT.PBP" "$BUILD_DIR/EBOOT.PBP"; do
-        [ -s "$f" ] && { eboot="$f"; break; }
-    done
-    [ -n "$eboot" ] || die "EBOOT.PBP was not produced"
-    rm -rf "$RELEASE"
-    mkdir -p "$RELEASE"
-    cp -f "$eboot" "$RELEASE/"
-    cp -f tools/release/README.md LICENSE THIRD_PARTY_NOTICES.md "$RELEASE/"
-    echo "Release: $RELEASE (add your own assets/ from $BIN_DIR/assets)"
+    local eboot="$BIN_DIR/release/EBOOT.PBP" name release
+    [ -s "$eboot" ] || die "release EBOOT.PBP was not produced"
+    name="$(release_name)"
+    release="$ROOT/$name"
+    rm -rf "$release"
+    mkdir -p "$release"
+    cp -f "$eboot" "$release/"
+    cp -f tools/release/README.md LICENSE THIRD_PARTY_NOTICES.md "$release/"
+    copy_assets "$release"
+    echo "Release: $release"
 }
 
 case "$WHAT" in
-    psp)     build_psp ;;
-    release) build_psp; package_release ;;
-    all)     build_psp; package_release; "$ROOT/tools/psplink/run.sh" ;;
-    clean)   rm -rf "$ROOT/build" "$RELEASE" "$ROOT/dist" ;;
-    *)       echo "usage: $0 [psp|all|release|clean]" >&2; exit 2 ;;
+    psp)     build_psp SegaSonic ;;
+    release) build_psp SegaSonicRelease; package_release ;;
+    all)     build_psp SegaSonic SegaSonicRelease; package_release
+             PSPLINK_HOST_DIR="$ROOT/$(psplink_name)" "$ROOT/tools/psplink/run.sh" ;;
+    clean)   rm -rf "$ROOT/build" "$ROOT/dist" "$ROOT/${PROJECT}"_[0-9]* "$ROOT/${PROJECT}"_PSPLINK_[0-9]* ;;
+    *)       echo "usage: bash $0 [all|release|clean]" >&2; exit 2 ;;
 esac

@@ -19,26 +19,42 @@ target_compile_definitions(s32runtime PUBLIC S32_NO_SPRITE_ARRAY S32_NO_TILE_ARR
 target_compile_definitions(sonic_data PUBLIC S32_NO_SPRITE_ARRAY S32_NO_TILE_ARRAY)
 target_compile_definitions(sonic_game_console PUBLIC S32_NO_SPRITE_ARRAY S32_NO_TILE_ARRAY)
 
-add_executable(SegaSonic ports/sdl2/main.c ports/sdl2/settings.c ports/sdl2/actions.c ports/psp/audio.c ports/psp/renderer_queue.c ports/psp/video.c ports/psp/presentation.c ports/psp/pacing.c)
 set(S32_PSP_PRESENT_FPS "30" CACHE STRING "PSP presentation rate (30 or 60; emulation remains at 60 Hz)")
 set_property(CACHE S32_PSP_PRESENT_FPS PROPERTY STRINGS 30 60)
 if(NOT S32_PSP_PRESENT_FPS STREQUAL "30" AND NOT S32_PSP_PRESENT_FPS STREQUAL "60")
     message(FATAL_ERROR "S32_PSP_PRESENT_FPS must be 30 or 60")
 endif()
-target_compile_definitions(SegaSonic PRIVATE
-    S32_NO_SPRITE_ARRAY
-    S32_NO_TILE_ARRAY
-    S32_PSP_PRESENT_FPS=${S32_PSP_PRESENT_FPS})
-target_include_directories(SegaSonic PRIVATE ${CMAKE_SOURCE_DIR}/ports/psp)
-# SDL2 for the remaining PSP frontend services (pspdev's psp/lib): sdl2-config --cflags --libs
+
+# Two executables share every object but two: the libraries above and the frontend's object library below are
+# built once. Only main.c and audio.c (the files that log, ports/psp/psp_log.h) are compiled for each:
+#   SegaSonic         debug: logging on (S32_LOGGING=1), linked as a PRX for PSPLink
+#   SegaSonicRelease  release: logging off (S32_LOGGING=0, no log code at all), a plain ELF in an EBOOT.PBP
 set(SONIC_PSP_SDL2_INCLUDE $ENV{PSPDEV}/psp/include/SDL2)
-target_include_directories(SegaSonic PRIVATE ${SONIC_PSP_SDL2_INCLUDE})
 target_include_directories(sonic_game_console PRIVATE ${SONIC_PSP_SDL2_INCLUDE})
-target_link_libraries(SegaSonic PRIVATE sonic_game_console sonic_data SDL2main SDL2 m GL
-	pspvram pspaudio pspvfpu pspdisplay pspgu pspge psphprm pspctrl psppower)
+add_library(sonic_psp_front OBJECT ports/sdl2/settings.c ports/sdl2/actions.c ports/psp/renderer_queue.c
+	ports/psp/video.c ports/psp/presentation.c ports/psp/pacing.c)
+target_compile_definitions(sonic_psp_front PRIVATE S32_NO_SPRITE_ARRAY S32_NO_TILE_ARRAY
+	S32_PSP_PRESENT_FPS=${S32_PSP_PRESENT_FPS})
+target_include_directories(sonic_psp_front PRIVATE ${CMAKE_SOURCE_DIR}/ports/psp ${SONIC_PSP_SDL2_INCLUDE})
+target_link_libraries(sonic_psp_front PRIVATE sonic_game_console sonic_data)
 
-add_dependencies(SegaSonic sonic_psp_assets)
+foreach(variant IN ITEMS SegaSonic SegaSonicRelease)
+	add_executable(${variant} ports/sdl2/main.c ports/psp/audio.c $<TARGET_OBJECTS:sonic_psp_front>)
+	if(variant STREQUAL "SegaSonic")
+		set(S32_LOGGING_VALUE 1)
+	else()
+		set(S32_LOGGING_VALUE 0)
+	endif()
+	target_compile_definitions(${variant} PRIVATE S32_NO_SPRITE_ARRAY S32_NO_TILE_ARRAY
+		S32_PSP_PRESENT_FPS=${S32_PSP_PRESENT_FPS} S32_LOGGING=${S32_LOGGING_VALUE})
+	target_include_directories(${variant} PRIVATE ${CMAKE_SOURCE_DIR}/ports/psp ${SONIC_PSP_SDL2_INCLUDE})
+	# SDL2 for the remaining PSP frontend services (pspdev's psp/lib): sdl2-config --cflags --libs
+	target_link_libraries(${variant} PRIVATE sonic_game_console sonic_data SDL2main SDL2 m GL
+		pspvram pspaudio pspvfpu pspdisplay pspgu pspge psphprm pspctrl psppower)
+	add_dependencies(${variant} sonic_psp_assets)
+endforeach()
 
+# The debug target is the PRX PSPLink loads (build/bin/SegaSonic.prx); its EBOOT.PBP is not shipped.
 create_pbp_file(
 	TARGET SegaSonic
 	ICON_PATH ${CMAKE_SOURCE_DIR}/ports/psp/ICON0.PNG
@@ -47,6 +63,18 @@ create_pbp_file(
 	TITLE "SegaSonic The Hedgehog"
 	BUILD_PRX
 	VERSION 01.02)
+# The release is a plain, stripped ELF in build/bin/release/EBOOT.PBP: no PRX.
+set(BUILD_PRX_SAVED ${BUILD_PRX})
+set(BUILD_PRX OFF)
+create_pbp_file(
+	TARGET SegaSonicRelease
+	ICON_PATH ${CMAKE_SOURCE_DIR}/ports/psp/ICON0.PNG
+	BACKGROUND_PATH NULL
+	PREVIEW_PATH NULL
+	TITLE "SegaSonic The Hedgehog"
+	OUTPUT_DIR ${SONIC_BIN_DIR}/release
+	VERSION 01.02)
+set(BUILD_PRX ${BUILD_PRX_SAVED})
 
 # The Media Engine (custom firmware) makes the two YM3438's samples while the CPU goes on with the game:
 # runtime/src/fm_me.c, README.md. There is no CPU path on the PSP: a game without the ME, or one whose ME does
@@ -106,7 +134,7 @@ add_dependencies(s32runtime sonic_me_core_build)
 target_link_libraries(s32runtime PUBLIC sonic_me_core sonic_me_core_lib)
 
 # Speed: the hot paths are integer loops; PSP's gcc at -O2 leaves unrolling/inlining on the table.
-foreach(t s32runtime sonic_data sonic_game_console SegaSonic)
+foreach(t s32runtime sonic_data sonic_game_console sonic_psp_front SegaSonic SegaSonicRelease)
 	if(TARGET ${t})
 		target_compile_options(${t} PRIVATE -O3 -funroll-loops -fno-math-errno -fomit-frame-pointer -fno-stack-protector)
 	endif()

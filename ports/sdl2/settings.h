@@ -26,6 +26,7 @@ typedef struct port_settings
 	bool smooth;              /* smooth pixels (sharp bilinear), or sharp ones */
 	bool bilinear;            /* plain bilinear pixels, softer (over smooth) */
 	bool crt;                 /* a CRT's look over smooth pixels (over both) */
+	double psp_filter;        /* the PSP's output filter: 0 sharp, 1 bilinear, 2 soft, 3 softer, 4 super, 5 ultra */
 	bool wide;                /* the console's 16:9 picture */
 	double volume;            /* of the game's sound */
 	double sega_jingle_program;    /* the console's SEGA logo jingle: the sound driver's program (0-36) */

@@ -46,6 +46,12 @@
  *    Game controllers, one per player: the left stick is the trackball, A the button, Start the start,
  *    Back a coin.
  */
+#ifdef __PSP__
+#include "psp_log.h"
+#else
+#define S32_LOGGING 1
+#define S32_LOG(...) fprintf(stderr, __VA_ARGS__)
+#endif
 #include "s32/machine.h"
 #include "s32/program.h"
 #include "s32/video.h"
@@ -2882,7 +2888,7 @@ fallback:
         if (frame->surfaces[i].tile_layer)
         {
             /* no fallback: the layer exists only on the GE */
-            fprintf(stderr, "FATAL: GE composition with tile layers failed: %s (%s)\n", psp_gu_fallback_names[fallback_reason],
+            S32_LOG( "FATAL: GE composition with tile layers failed: %s (%s)\n", psp_gu_fallback_names[fallback_reason],
                 s32_psp_video_failure());
             fflush(stderr);
             abort();
@@ -2970,7 +2976,7 @@ static void present_pixels(const void *pixels, int width, bool psp_bgr565)
 	if (!result)
 	{
 		profile_present_failures++;
-		fprintf(stderr, "native GU presentation failed (width=%d, bgr565=%d)\n", width, psp_bgr565 ? 1 : 0);
+		S32_LOG( "native GU presentation failed (width=%d, bgr565=%d)\n", width, psp_bgr565 ? 1 : 0);
 	}
 #else
 	SDL_Rect source = { 0, 0, width, S32_VIDEO_HEIGHT };
@@ -3426,6 +3432,7 @@ static void tell_console_settings(void)
 	console_window_settings.bilinear = settings.bilinear;
 	console_window_settings.crt = settings.crt;
 	console_window_settings.wide = settings.wide;
+	console_window_settings.psp_filter = (int)lround(settings.psp_filter);
 	console_window_settings.volume = (int)lround(settings.volume * 5.0);
 	console_window_settings.title_music = (int)settings.title_music;
 	console_window_settings.continues = (int)settings.continues;
@@ -3462,6 +3469,7 @@ static void fix_settings(void)
 	settings.smooth = false;
 	settings.bilinear = true;
 	settings.crt = false;
+	s32_psp_video_set_filter((int)lround(settings.psp_filter));
 	return;
 #elif defined(SEGASONIC_SCREEN_WIDE)
 	settings.wide = true;     /* (a 16:9 screen: the Switch's; a phone's, wider) */
@@ -3611,7 +3619,7 @@ static void read_events(void)
 					actions_bind_button(console_controls_player(), console_controls_waiting(),
 						(SDL_GameControllerButton)event.cbutton.button);
 #ifdef SEGASONIC_HANDHELD
-					fprintf(stderr, "CONTROLS: player %d, action %d: %s\n", console_controls_player() + 1,
+					S32_LOG( "CONTROLS: player %d, action %d: %s\n", console_controls_player() + 1,
 						console_controls_waiting(),
 						SDL_GameControllerGetStringForButton((SDL_GameControllerButton)event.cbutton.button));
 					log_written();
@@ -4174,18 +4182,18 @@ static void handheld_event(const SDL_Event *event)
 		longjmp(finished, 1);
 	if (event->type == SDL_KEYDOWN && !event->key.repeat)
 	{
-		fprintf(stderr, "key: %s\n", SDL_GetKeyName(event->key.keysym.sym));
+		S32_LOG( "key: %s\n", SDL_GetKeyName(event->key.keysym.sym));
 		step = event->key.keysym.sym == SDLK_VOLUMEUP ? 1 : (event->key.keysym.sym == SDLK_VOLUMEDOWN ? -1 : 0);
 	}
 	if (event->type == SDL_JOYBUTTONDOWN && event->jbutton.button > 12)
-		fprintf(stderr, "joystick button: %d\n", event->jbutton.button);    /* (one the mapping has not) */
+		S32_LOG( "joystick button: %d\n", event->jbutton.button);    /* (one the mapping has not) */
 	if (step)
 	{
 		const long volume = lround(settings.volume * 5.0) + step;
 
 		settings.volume = (volume < 0 ? 0 : (volume > 10 ? 10 : volume)) / 5.0;
 		settings_unsaved = true;    /* (written at the pause or at the end: a write to the card holds frames) */
-		fprintf(stderr, "volume: %ld\n", lround(settings.volume * 5.0));
+		S32_LOG( "volume: %ld\n", lround(settings.volume * 5.0));
 	}
 }
 
@@ -4207,22 +4215,22 @@ static void log_device(void)
 
 	SDL_GetVersion(&linked);
 #ifdef __PSP__
-	fprintf(stderr, "SDL %d.%d.%d, video native PSP sceGu (SDL video disabled), audio native PSP sceAudio\n",
+	S32_LOG( "SDL %d.%d.%d, video native PSP sceGu (SDL video disabled), audio native PSP sceAudio\n",
 		linked.major, linked.minor, linked.patch);
-    fprintf(stderr, "PSP video: native GU; triple PSM_5650 framebuffers; async NEXTVSYNC presentation; GE textured-quad scaling; source-texture FPS HUD\n");
-    fprintf(stderr, "PSP LCD: 480 x 272; game image fit: %d x %d; aspect ratio preserved\n",
+    S32_LOG( "PSP video: native GU; triple PSM_5650 framebuffers; async NEXTVSYNC presentation; GE textured-quad scaling; source-texture FPS HUD\n");
+    S32_LOG( "PSP LCD: 480 x 272; game image fit: %d x %d; aspect ratio preserved\n",
         picture_width(), S32_VIDEO_HEIGHT);
 #else
-	fprintf(stderr, "SDL %d.%d.%d, video %s, audio %s\n", linked.major, linked.minor, linked.patch,
+	S32_LOG( "SDL %d.%d.%d, video %s, audio %s\n", linked.major, linked.minor, linked.patch,
 		SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "none",
 		SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none");
 #endif
 	if (renderer && SDL_GetRendererInfo(renderer, &info) == 0)
 	{
 		SDL_GetRendererOutputSize(renderer, &width, &height);
-		fprintf(stderr, "renderer %s, screen %d x %d\n", info.name, width, height);
+		S32_LOG( "renderer %s, screen %d x %d\n", info.name, width, height);
 #ifdef __PSP__
-		fprintf(stderr, "renderer flags 0x%X (accelerated %s, vsync %s), LCD nominal %.2f Hz\n", info.flags,
+		S32_LOG( "renderer flags 0x%X (accelerated %s, vsync %s), LCD nominal %.2f Hz\n", info.flags,
 			(info.flags & SDL_RENDERER_ACCELERATED) ? "yes" : "no",
 			(info.flags & SDL_RENDERER_PRESENTVSYNC) ? "enabled" : "not reported", sceDisplayGetFramePerSec());
 #endif
@@ -4232,17 +4240,17 @@ static void log_device(void)
 		char guid[64];
 
 		SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(index), guid, sizeof(guid));
-		fprintf(stderr, "joystick %d: %s, %s, %s\n", index, SDL_JoystickNameForIndex(index), guid,
+		S32_LOG( "joystick %d: %s, %s, %s\n", index, SDL_JoystickNameForIndex(index), guid,
 			SDL_IsGameController(index) ? "a game controller" : "no game controller mapping");
 	}
 #ifdef __PSP__
-	fprintf(stderr, "settings: presentation target %u Hz (effective period %u), emulation %d Hz, fm_half_rate %d, wide %d, volume %.1f\n",
+	S32_LOG( "settings: presentation target %u Hz (effective period %u), emulation %d Hz, fm_half_rate %d, wide %d, volume %.1f\n",
 		(unsigned)psp_frame_pacer.presentation_rate,
         (unsigned)s32_psp_frame_pacer_effective_period(&psp_frame_pacer),
 		S32_FRAME_RATE, (int)settings.fm_half_rate, (int)settings.wide, settings.volume);
 #endif
 #ifdef SEGASONIC_TOUCH
-	fprintf(stderr, "touch screens: %d\n", SDL_GetNumTouchDevices());
+	S32_LOG( "touch screens: %d\n", SDL_GetNumTouchDevices());
 #endif
 	log_written();
 }
@@ -4250,6 +4258,7 @@ static void log_device(void)
 
 /* Every 5 seconds: emulation rate and the complete per-frame work distribution
    (average, p99, maximum and missed 60Hz work deadlines). */
+#if S32_LOGGING
 static void log_pace(bool frame_made)
 {
 	const uint64_t now = SDL_GetPerformanceCounter(), frequency = SDL_GetPerformanceFrequency();
@@ -4287,7 +4296,7 @@ static void log_pace(bool frame_made)
             qsort(pace_work_samples, pace_work_sample_count, sizeof(pace_work_samples[0]), compare_pace_ticks);
             p99_ticks = pace_work_samples[p99_index];
         }
-        fprintf(stderr, "%.1f emulated game frames/s (target %d; %.2f ms wall/frame); work avg/p99/max %.1f/%.1f/%.1f ms; 60Hz deadlines missed %llu/%zu\n",
+        S32_LOG( "%.1f emulated game frames/s (target %d; %.2f ms wall/frame); work avg/p99/max %.1f/%.1f/%.1f ms; 60Hz deadlines missed %llu/%zu\n",
             pace_frames / elapsed_seconds, S32_FRAME_RATE, 1000.0 * elapsed_seconds / pace_frames,
             pace_work_sample_count ? 1000.0 * (double)pace_work_ticks / (double)frequency / (double)pace_work_sample_count : 0.0,
             1000.0 * (double)p99_ticks / (double)frequency,
@@ -4305,14 +4314,14 @@ static void log_pace(bool frame_made)
 					- video_phase_ticks[S32_VIDEO_PROFILE_SPRITE_CLEAR]
 					- video_phase_ticks[S32_VIDEO_PROFILE_SPRITE_DRAW]
 					- profile_present_total_ticks : 0;
-            fprintf(stderr, "  native GU present %.1f frames/s; period %d; %.2f ms/frame; failed %llu; planned skips %llu\n",
+            S32_LOG( "  native GU present %.1f frames/s; period %d; %.2f ms/frame; failed %llu; planned skips %llu\n",
                 picture_rate, picture_period,
                 profile_present_calls ? 1000.0 * (double)profile_present_total_ticks / (double)frequency / profile_present_calls : 0.0,
                 (unsigned long long)profile_present_failures,
                 (unsigned long long)profile_picture_skips);
-			fprintf(stderr, "  PSP LCD refresh: %.2f Hz nominal; %.1f VBlank pulses/s; framebuffer address changes %.1f/s\n",
+			S32_LOG( "  PSP LCD refresh: %.2f Hz nominal; %.1f VBlank pulses/s; framebuffer address changes %.1f/s\n",
 				sceDisplayGetFramePerSec(), (double)profile_vblank_pulses / elapsed_seconds, (double)profile_framebuffer_changes / elapsed_seconds);
-			fprintf(stderr, "  pre-wait work ms/emulated-frame: other board/game CPU %.2f; sprite clear %.2f; sprite draw %.2f; layers %.2f; mixer %.2f; video overhead %.2f\n",
+			S32_LOG( "  pre-wait work ms/emulated-frame: other board/game CPU %.2f; sprite clear %.2f; sprite draw %.2f; layers %.2f; mixer %.2f; video overhead %.2f\n",
 				1000.0 * (double)other_ticks / (double)frequency / frames,
 				1000.0 * (double)video_phase_ticks[S32_VIDEO_PROFILE_SPRITE_CLEAR] / (double)frequency / frames,
 				1000.0 * (double)video_phase_ticks[S32_VIDEO_PROFILE_SPRITE_DRAW] / (double)frequency / frames,
@@ -4333,24 +4342,24 @@ static void log_pace(bool frame_made)
 				const uint64_t sound_ticks = video_phase_ticks[S32_VIDEO_PROFILE_SOUND_CPU];
 				const uint64_t accounted_ticks = frame_ticks + irq_ticks + input_ticks + sound_ticks;
 				const uint64_t unclassified_ticks = other_ticks > accounted_ticks ? other_ticks - accounted_ticks : 0;
-				fprintf(stderr, "  game code ms/emulated-frame: run_frame %.2f; mode %.2f; objects %.2f; sprite-list %.2f; queued-text %.2f; other-in-frame %.2f\n",
+				S32_LOG( "  game code ms/emulated-frame: run_frame %.2f; mode %.2f; objects %.2f; sprite-list %.2f; queued-text %.2f; other-in-frame %.2f\n",
 					1000.0 * (double)frame_ticks / (double)frequency / frames,
 					1000.0 * (double)mode_ticks / (double)frequency / frames,
 					1000.0 * (double)object_ticks / (double)frequency / frames,
 					1000.0 * (double)list_ticks / (double)frequency / frames,
 					1000.0 * (double)text_ticks / (double)frequency / frames,
 					1000.0 * (double)frame_other_ticks / (double)frequency / frames);
-				fprintf(stderr, "  interrupt handlers %.2f ms/frame; input/control polling %.2f ms/frame; unclassified CPU remainder %.2f ms/frame\n",
+				S32_LOG( "  interrupt handlers %.2f ms/frame; input/control polling %.2f ms/frame; unclassified CPU remainder %.2f ms/frame\n",
 					1000.0 * (double)irq_ticks / (double)frequency / frames,
 					1000.0 * (double)input_ticks / (double)frequency / frames,
 					1000.0 * (double)unclassified_ticks / (double)frequency / frames);
 			}
-            fprintf(stderr, "  native video ms/emulated-frame: ARGB-to-565 %.2f; source copy/HUD/GE textured quad/submit/sync/swap %.2f; total %.2f; presents %llu\n",
+            S32_LOG( "  native video ms/emulated-frame: ARGB-to-565 %.2f; source copy/HUD/GE textured quad/submit/sync/swap %.2f; total %.2f; presents %llu\n",
                 1000.0 * (double)profile_present_update_ticks / (double)frequency / frames,
                 1000.0 * (double)profile_present_render_ticks / (double)frequency / frames,
                 1000.0 * (double)profile_present_total_ticks / (double)frequency / frames,
                 (unsigned long long)profile_present_calls);
-			fprintf(stderr, "  audio/wait ms/emulated-frame: chip generation %.2f; software mix %.2f; native output submit %.2f; wait_for_frame %.2f\n",
+			S32_LOG( "  audio/wait ms/emulated-frame: chip generation %.2f; software mix %.2f; native output submit %.2f; wait_for_frame %.2f\n",
 				1000.0 * (double)profile_audio_chip_ticks / (double)frequency / frames,
 				1000.0 * (double)profile_audio_mix_ticks / (double)frequency / frames,
 				1000.0 * (double)profile_audio_output_ticks / (double)frequency / frames,
@@ -4360,7 +4369,7 @@ static void log_pace(bool frame_made)
 				sound_cpu_profile_read_reset(&z80_blocks, &z80_loops);
 				uint32_t pcm_pages_mapped = 0;
 				sound_pcm_page_profile_read_reset(&pcm_pages_mapped);
-				fprintf(stderr, "  sound-board CPU (subset of other CPU) ms/emulated-frame: time_passes %.2f; FM catch-up %.2f; PCM catch-up %.2f; Z80 loops %.1f/frame; blocks %.1f/frame; ROM-backed PCM pages %.1f/frame\n",
+				S32_LOG( "  sound-board CPU (subset of other CPU) ms/emulated-frame: time_passes %.2f; FM catch-up %.2f; PCM catch-up %.2f; Z80 loops %.1f/frame; blocks %.1f/frame; ROM-backed PCM pages %.1f/frame\n",
 					1000.0 * (double)video_phase_ticks[S32_VIDEO_PROFILE_SOUND_CPU] / (double)frequency / frames,
 					1000.0 * (double)video_phase_ticks[S32_VIDEO_PROFILE_SOUND_FM_CATCHUP] / (double)frequency / frames,
 					1000.0 * (double)video_phase_ticks[S32_VIDEO_PROFILE_SOUND_PCM_CATCHUP] / (double)frequency / frames,
@@ -4369,7 +4378,7 @@ static void log_pace(bool frame_made)
 			{
 				uint64_t loads, evictions;
 				s32_pager_stats(&loads, &evictions);
-				fprintf(stderr, "  sprite-page cache misses +%llu; evictions +%llu; sprite page load (read, mask, copy) %.3f ms/emulated-frame (subset of sprite draw)\n",
+				S32_LOG( "  sprite-page cache misses +%llu; evictions +%llu; sprite page load (read, mask, copy) %.3f ms/emulated-frame (subset of sprite draw)\n",
 					(unsigned long long)(loads - profile_pager_loads_seen),
 					(unsigned long long)(evictions - profile_pager_evictions_seen),
 					1000.0 * (double)video_phase_ticks[S32_VIDEO_PROFILE_SPRITE_PAGE_LOAD] / (double)frequency / frames);
@@ -4379,18 +4388,18 @@ static void log_pace(bool frame_made)
 			{
 				unsigned free_kib, top_kib, used_kib;
 				if (psp_memory_sample(&free_kib, &top_kib, &used_kib))
-					fprintf(stderr, "  heap: %u KiB free, %u KiB in the top block, %u KiB in use\n", free_kib, top_kib, used_kib);
+					S32_LOG( "  heap: %u KiB free, %u KiB in the top block, %u KiB in use\n", free_kib, top_kib, used_kib);
 			}
 			{
-				fprintf(stderr, "  GE mixer: composed %llu frames (direct-layer %llu); cached-target reuses %llu; software fallbacks %llu\n",
+				S32_LOG( "  GE mixer: composed %llu frames (direct-layer %llu); cached-target reuses %llu; software fallbacks %llu\n",
 					(unsigned long long)psp_gu_composed_frames,
 					(unsigned long long)psp_gu_direct_layer_frames,
 					(unsigned long long)psp_gu_cached_target_frames,
 					(unsigned long long)psp_gu_fallback_frames);
-				fprintf(stderr, "  GE blend: %llu frames; %llu blended layer submissions\n",
+				S32_LOG( "  GE blend: %llu frames; %llu blended layer submissions\n",
 					(unsigned long long)psp_gu_ge_blend_frames,
 					(unsigned long long)psp_gu_ge_blended_surfaces);
-                fprintf(stderr, "  GE compose ms/frame: sprite prepare %.2f; layer upload %.2f; GE command submission %.2f\n",
+                S32_LOG( "  GE compose ms/frame: sprite prepare %.2f; layer upload %.2f; GE command submission %.2f\n",
                     1000.0 * (double)psp_gu_sprite_prepare_ticks / (double)frequency / frames,
                     1000.0 * (double)psp_gu_layer_upload_ticks / (double)frequency / frames,
                     1000.0 * (double)psp_gu_submit_ticks / (double)frequency / frames);
@@ -4401,36 +4410,36 @@ static void log_pace(bool frame_made)
                     (void)cf;
                     s32_psp_video_ge_stats_read_reset(&g);
                     const double n = g.frames ? (double)g.frames : 1.0;
-                    fprintf(stderr, "  GE buckets ms/emulated-frame: GPU wait (list not hidden by CPU work) %.2f; scanout schedule %.2f; begin+clear %.2f; sprite-buffer build %.2f; tile build %.2f; group-resolve build %.2f; output+HUD+finish %.2f\n",
+                    S32_LOG( "  GE buckets ms/emulated-frame: GPU wait (list not hidden by CPU work) %.2f; scanout schedule %.2f; begin+clear %.2f; sprite-buffer build %.2f; tile build %.2f; group-resolve build %.2f; output+HUD+finish %.2f\n",
                         (double)g.gpu_wait_us / 1000.0 / gf, (double)g.scanout_us / 1000.0 / gf, (double)g.begin_us / 1000.0 / gf,
                         (double)g.sprite_build_us / 1000.0 / gf, (double)g.tile_build_us / 1000.0 / gf,
                         (double)g.group_pass_us / 1000.0 / gf, (double)g.output_us / 1000.0 / gf);
-                    fprintf(stderr, "  GE waits: %llu (%llu over 1 ms); mean wait %.2f ms\n",
+                    S32_LOG( "  GE waits: %llu (%llu over 1 ms); mean wait %.2f ms\n",
                         (unsigned long long)g.waits, (unsigned long long)g.gpu_wait_long,
                         g.waits ? (double)g.gpu_wait_us / 1000.0 / (double)g.waits : 0.0);
-                    fprintf(stderr, "  GE tile layers/frame: %.1f opaque (alpha-test) + %.1f blended; runs %.1f; quads %.1f; texture binds %.1f; CLUT loads %.1f; texels %.0f\n",
+                    S32_LOG( "  GE tile layers/frame: %.1f opaque (alpha-test) + %.1f blended; runs %.1f; quads %.1f; texture binds %.1f; CLUT loads %.1f; texels %.0f\n",
                         (double)g.tile_opaque_layers / n, (double)g.tile_blended_layers / n, (double)g.tile_runs / n,
                         (double)g.tile_quads / n, (double)g.tile_texbinds / n, (double)g.tile_clut_loads / n, (double)g.tile_pixels / n);
-                    fprintf(stderr, "  GE sprite buffer/frame: batches %.1f; quads %.1f; texture binds %.1f; CLUT loads %.1f (%.0f entries); texels %.0f; resolve passes %.1f covering %.0f px\n",
+                    S32_LOG( "  GE sprite buffer/frame: batches %.1f; quads %.1f; texture binds %.1f; CLUT loads %.1f (%.0f entries); texels %.0f; resolve passes %.1f covering %.0f px\n",
                         (double)g.sbuf_batches / n, (double)g.sbuf_quads / n, (double)g.sbuf_texbinds / n,
                         (double)g.sbuf_clut_loads / n, (double)g.sbuf_clut_entries / n, (double)g.sbuf_pixels / n,
                         (double)g.group_passes / n, (double)g.group_pixels / n);
-                    fprintf(stderr, "  GE resolve passes/frame: %.1f rectangles covering %.0f px (their bounding boxes would cover %.0f px)\n",
+                    S32_LOG( "  GE resolve passes/frame: %.1f rectangles covering %.0f px (their bounding boxes would cover %.0f px)\n",
                         (double)g.group_rects / n, (double)g.group_pixels / n, (double)g.group_bbox_pixels / n);
-                    fprintf(stderr, "  GE sprite batches/frame: %.1f in list order -> %.1f after merging; shadow quads %.1f; sprite-RAM quads %.1f\n",
+                    S32_LOG( "  GE sprite batches/frame: %.1f in list order -> %.1f after merging; shadow quads %.1f; sprite-RAM quads %.1f\n",
                         (double)g.batches_before_merge / n, (double)g.sbuf_batches / n, (double)g.sbuf_shadow_quads / n, (double)g.sbuf_ram_quads / n);
-                    fprintf(stderr, "  GE timeline ms/frame: CPU work hidden behind the GE %.2f; list finish to GE done %.2f; cached-target frames %llu; waits <1/1-3/3-6/6-10/10-16.7/>16.7 ms: %llu/%llu/%llu/%llu/%llu/%llu\n",
+                    S32_LOG( "  GE timeline ms/frame: CPU work hidden behind the GE %.2f; list finish to GE done %.2f; cached-target frames %llu; waits <1/1-3/3-6/6-10/10-16.7/>16.7 ms: %llu/%llu/%llu/%llu/%llu/%llu\n",
                         (double)g.overlap_us / 1000.0 / (g.waits ? (double)g.waits : 1.0), (double)g.latency_us / 1000.0 / (g.waits ? (double)g.waits : 1.0),
                         (unsigned long long)g.cached_frames,
                         (unsigned long long)g.wait_hist[0], (unsigned long long)g.wait_hist[1], (unsigned long long)g.wait_hist[2],
                         (unsigned long long)g.wait_hist[3], (unsigned long long)g.wait_hist[4], (unsigned long long)g.wait_hist[5]);
-                    fprintf(stderr, "  GE worst frame: wait %.2f ms with tile %llu quads/%llu px, sprite buffer %llu quads/%llu batches/%llu px, resolve %llu px\n",
+                    S32_LOG( "  GE worst frame: wait %.2f ms with tile %llu quads/%llu px, sprite buffer %llu quads/%llu batches/%llu px, resolve %llu px\n",
                         (double)g.worst_wait_us / 1000.0, (unsigned long long)g.worst_tile_quads, (unsigned long long)g.worst_tile_px,
                         (unsigned long long)g.worst_sbuf_quads, (unsigned long long)g.worst_sbuf_batches,
                         (unsigned long long)g.worst_sbuf_px, (unsigned long long)g.worst_group_px);
                     for (int li = 0; li < 8; li++)
                         if (psp_gu_layer_index_uploads[li])
-                            fprintf(stderr, "  CPU layer %d: %llu uploads; rows converted %llu, unchanged-skipped %llu, empty-skipped %llu; %.2f ms/emulated-frame\n", li,
+                            S32_LOG( "  CPU layer %d: %llu uploads; rows converted %llu, unchanged-skipped %llu, empty-skipped %llu; %.2f ms/emulated-frame\n", li,
                                 (unsigned long long)psp_gu_layer_index_uploads[li], (unsigned long long)psp_gu_layer_rows_converted[li],
                                 (unsigned long long)psp_gu_layer_rows_hash_skipped[li], (unsigned long long)psp_gu_layer_rows_empty_skipped[li],
                                 1000.0 * (double)psp_gu_layer_index_ticks[li] / (double)frequency / gf);
@@ -4440,7 +4449,7 @@ static void log_pace(bool frame_made)
                     memset(psp_gu_layer_index_ticks, 0, sizeof(psp_gu_layer_index_ticks));
                     memset(psp_gu_layer_index_uploads, 0, sizeof(psp_gu_layer_index_uploads));
                 }
-                fprintf(stderr, "  PSP draw queue: commands %llu; rejected %llu; batches %llu; texture/palette changes %llu/%llu; begin/submit/end failures %llu/%llu/%llu; high-water %u/%u\n",
+                S32_LOG( "  PSP draw queue: commands %llu; rejected %llu; batches %llu; texture/palette changes %llu/%llu; begin/submit/end failures %llu/%llu/%llu; high-water %u/%u\n",
                     (unsigned long long)psp_gu_draw_stats.commands,
                     (unsigned long long)psp_gu_draw_stats.rejected_commands,
                     (unsigned long long)psp_gu_draw_stats.batches,
@@ -4450,7 +4459,7 @@ static void log_pace(bool frame_made)
                     (unsigned long long)psp_gu_draw_stats.submit_failures,
                     (unsigned long long)psp_gu_draw_stats.end_failures,
                     psp_gu_draw_stats.queue_high_water, S32_PSP_RENDER_QUEUE_CAPACITY);
-				fprintf(stderr, "  GE layer cache: raw-target acquisitions %llu; output uploads %llu; native texture locks %llu; rows uploaded/skipped %llu/%llu; allocation failures %llu\n",
+				S32_LOG( "  GE layer cache: raw-target acquisitions %llu; output uploads %llu; native texture locks %llu; rows uploaded/skipped %llu/%llu; allocation failures %llu\n",
 					(unsigned long long)psp_gu_direct_layer_locks,
 					(unsigned long long)psp_gu_layer_upload_locks,
 					(unsigned long long)psp_gu_layer_upload_texture_locks,
@@ -4460,62 +4469,62 @@ static void log_pace(bool frame_made)
 				{
 					uint64_t unity_rows = 0, generic_rows = 0;
 					s32_video_sprite_row_paths_read_reset(&unity_rows, &generic_rows);
-					fprintf(stderr, "  sprite row paths: 1:1 fast %llu; scaled/clipped generic %llu\n",
+					S32_LOG( "  sprite row paths: 1:1 fast %llu; scaled/clipped generic %llu\n",
 						(unsigned long long)unity_rows, (unsigned long long)generic_rows);
 				}
                 {
                     uint64_t direct_rows = 0, indirect_rows = 0;
                     s32_video_sprite_specialized_rows_read_reset(&direct_rows, &indirect_rows);
-                    fprintf(stderr, "  sprite row specializations: direct %llu; indirect %llu\n",
+                    S32_LOG( "  sprite row specializations: direct %llu; indirect %llu\n",
                         (unsigned long long)direct_rows, (unsigned long long)indirect_rows);
                 }
-				fprintf(stderr, "  GE direct-layer failure stages: create=%llu lock=%llu pitch=%llu last-layer=%d stage=%d\n",
+				S32_LOG( "  GE direct-layer failure stages: create=%llu lock=%llu pitch=%llu last-layer=%d stage=%d\n",
 					(unsigned long long)psp_gu_layer_create_failures,
 					(unsigned long long)psp_gu_layer_lock_failures,
 					(unsigned long long)psp_gu_layer_pitch_failures,
 					psp_gu_layer_last_failed_index, psp_gu_layer_last_failure_stage);
-				fprintf(stderr, "  GE texture setup failures: create=%llu scale=%llu blend=%llu lock=%llu bad-pitch=%llu stage=%d error=\"%s\"\n",
+				S32_LOG( "  GE texture setup failures: create=%llu scale=%llu blend=%llu lock=%llu bad-pitch=%llu stage=%d error=\"%s\"\n",
 					(unsigned long long)psp_gu_texture_create_failures,
 					(unsigned long long)psp_gu_texture_scale_failures,
 					(unsigned long long)psp_gu_texture_blend_failures,
                     (unsigned long long)psp_gu_texture_lock_failures,
                     (unsigned long long)psp_gu_texture_bad_pitch_failures,
 					psp_gu_texture_last_failure_stage, psp_gu_texture_last_error);
-				fprintf(stderr, "  GE sprite pair-atlas locks: %llu; texels staged: %llu; unchanged source tokens skipped: %llu\n",
+				S32_LOG( "  GE sprite pair-atlas locks: %llu; texels staged: %llu; unchanged source tokens skipped: %llu\n",
 					(unsigned long long)psp_gu_sprite_atlas_locks,
 					(unsigned long long)psp_gu_sprite_texels_written,
 					(unsigned long long)psp_gu_sprite_tokens_reused);
-				fprintf(stderr, "  GE shadow pair-atlas locks: %llu; shadow texels staged: %llu\n",
+				S32_LOG( "  GE shadow pair-atlas locks: %llu; shadow texels staged: %llu\n",
 					(unsigned long long)psp_gu_shadow_atlas_locks,
 					(unsigned long long)psp_gu_shadow_texels_written);
-				fprintf(stderr, "  GE previous sprite row spans cleared: %llu texels; shadow row spans cleared: %llu texels; same-group in-place rewrites: %llu; invalid-span recoveries: %llu\n",
+				S32_LOG( "  GE previous sprite row spans cleared: %llu texels; shadow row spans cleared: %llu texels; same-group in-place rewrites: %llu; invalid-span recoveries: %llu\n",
 					(unsigned long long)psp_gu_sprite_previous_clear_texels,
 					(unsigned long long)psp_gu_shadow_previous_clear_texels,
 					(unsigned long long)psp_gu_sprite_in_place_rewrites,
 					(unsigned long long)psp_gu_sprite_span_recoveries);
-				fprintf(stderr, "  GE sprite staging scan: %llu pixels rasterized / %llu row candidates\n",
+				S32_LOG( "  GE sprite staging scan: %llu pixels rasterized / %llu row candidates\n",
 					(unsigned long long)psp_gu_sprite_scan_pixels,
 					(unsigned long long)psp_gu_sprite_scan_candidates);
-				fprintf(stderr, "  GE unchanged sprite rows retained in atlas: %llu\n",
+				S32_LOG( "  GE unchanged sprite rows retained in atlas: %llu\n",
 					(unsigned long long)psp_gu_sprite_rows_reused);
-                fprintf(stderr, "  GE sprite decode map: builds %llu; key hits %llu; shift=%u mask=%02X active=%04X; storage 64 KiB\n",
+                S32_LOG( "  GE sprite decode map: builds %llu; key hits %llu; shift=%u mask=%02X active=%04X; storage 64 KiB\n",
                     (unsigned long long)psp_gu_sprite_pixel_map_builds,
                     (unsigned long long)psp_gu_sprite_pixel_map_hits,
                     psp_gu_sprite_pixel_map_key.group_shift,
                     psp_gu_sprite_pixel_map_key.group_mask,
                     psp_gu_sprite_pixel_map_key.active_groups);
                 psp_gu_sprite_pixel_map_builds = psp_gu_sprite_pixel_map_hits = 0;
-                fprintf(stderr, "  GE sprite block compare: %llu calls; %llu unchanged / %llu changed blocks\n",
+                S32_LOG( "  GE sprite block compare: %llu calls; %llu unchanged / %llu changed blocks\n",
                     (unsigned long long)psp_gu_sprite_block_compare_calls,
                     (unsigned long long)psp_gu_sprite_block_compare_hits,
                     (unsigned long long)psp_gu_sprite_block_compare_misses);
                 psp_gu_sprite_block_compare_calls = psp_gu_sprite_block_compare_hits =
                     psp_gu_sprite_block_compare_misses = 0;
-                fprintf(stderr, "  native texture cache writeback: %llu bytes in %llu calls\n",
+                S32_LOG( "  native texture cache writeback: %llu bytes in %llu calls\n",
                     (unsigned long long)psp_gu_texture_writeback_bytes,
                     (unsigned long long)psp_gu_texture_writeback_calls);
                 psp_gu_texture_writeback_bytes = psp_gu_texture_writeback_calls = 0;
-                fprintf(stderr, "  GE sprite preparation: last=%s pair=%d; failures position=%llu capacity=%llu sprite-texture=%llu sprite-lock=%llu shadow-texture=%llu shadow-lock=%llu palette=%llu group=%llu; positions=%u capacity=%u high-water=%u; reallocations=%llu\n",
+                S32_LOG( "  GE sprite preparation: last=%s pair=%d; failures position=%llu capacity=%llu sprite-texture=%llu sprite-lock=%llu shadow-texture=%llu shadow-lock=%llu palette=%llu group=%llu; positions=%u capacity=%u high-water=%u; reallocations=%llu\n",
                     psp_gu_sprite_failure_names[psp_gu_sprite_prepare_last_failure], psp_gu_sprite_prepare_last_pair,
                     (unsigned long long)psp_gu_sprite_prepare_failures[PSP_GU_SPRITE_FAIL_POSITION_ALLOC],
                     (unsigned long long)psp_gu_sprite_prepare_failures[PSP_GU_SPRITE_FAIL_POSITION_CAPACITY],
@@ -4528,10 +4537,10 @@ static void log_pace(bool frame_made)
                     psp_gu_sprite_position_count, psp_gu_sprite_position_capacity,
                     psp_gu_sprite_position_high_water,
                     (unsigned long long)psp_gu_sprite_position_allocations);
-				fprintf(stderr, "  GE fallback reasons:");
+				S32_LOG( "  GE fallback reasons:");
 				for (int reason = 0; reason < PSP_GU_FALLBACK_COUNT; reason++)
 				{
-					fprintf(stderr, " %s=%llu", psp_gu_fallback_names[reason],
+					S32_LOG( " %s=%llu", psp_gu_fallback_names[reason],
 						(unsigned long long)psp_gu_fallback_reasons[reason]);
 					psp_gu_fallback_reasons[reason] = 0;
 				}
@@ -4539,14 +4548,14 @@ static void log_pace(bool frame_made)
 				{
 					uint64_t tile_layers, tile_cells, cpu_frames[4];
 					s32_video_gu_tile_layers_read_reset(&tile_layers, &tile_cells, cpu_frames);
-					fprintf(stderr, "  GE tile layers: drawn %llu (%llu cells); frames by the CPU NBG0-3: %llu/%llu/%llu/%llu\n",
+					S32_LOG( "  GE tile layers: drawn %llu (%llu cells); frames by the CPU NBG0-3: %llu/%llu/%llu/%llu\n",
 						(unsigned long long)tile_layers, (unsigned long long)tile_cells,
 						(unsigned long long)cpu_frames[0], (unsigned long long)cpu_frames[1],
 						(unsigned long long)cpu_frames[2], (unsigned long long)cpu_frames[3]);
 					{
 						uint64_t rejects[32];
 						s32_video_gu_tile_rejects_read_reset(rejects);
-						fprintf(stderr, "  GE tile layer refusals by cause: atlas/observer %llu; row scroll/select/line windows %llu; clip over 8 rects %llu; clipped away %llu; palette %llu; over 4096 cells %llu; zoomed over 512 cells %llu\n",
+						S32_LOG( "  GE tile layer refusals by cause: atlas/observer %llu; row scroll/select/line windows %llu; clip over 8 rects %llu; clipped away %llu; palette %llu; over 4096 cells %llu; zoomed over 512 cells %llu\n",
 							(unsigned long long)rejects[1], (unsigned long long)rejects[2], (unsigned long long)rejects[3],
 							(unsigned long long)rejects[4], (unsigned long long)rejects[5], (unsigned long long)rejects[6],
 							(unsigned long long)rejects[7]);
@@ -4582,7 +4591,7 @@ static void log_pace(bool frame_made)
 			{
 				uint64_t hits = 0, misses = 0, builds = 0;
 				s32_video_tile_page_cache_read_reset(&hits, &misses, &builds);
-				fprintf(stderr, "  decoded tilemap-page cache (%d packed pages, up to ~536 KiB): %s; hits %llu; misses %llu; cell decodes %llu\n",
+				S32_LOG( "  decoded tilemap-page cache (%d packed pages, up to ~536 KiB): %s; hits %llu; misses %llu; cell decodes %llu\n",
 					s32_video_tile_page_cache_capacity(),
 					s32_video_tile_page_cache_available() ? "available" : "disabled (low memory; reference decoder active)",
 					(unsigned long long)hits, (unsigned long long)misses, (unsigned long long)builds);
@@ -4598,13 +4607,13 @@ static void log_pace(bool frame_made)
 				};
 				s32_video_layer_raster_cache_read_reset(&hits, &misses, &partial,
 					&reused_layers, &redrawn_layers, reasons);
-				fprintf(stderr, "  PSP layer raster cache: full hits %llu; misses %llu; partial frames %llu; layers reused/redrawn %llu/%llu; miss reasons:",
+				S32_LOG( "  PSP layer raster cache: full hits %llu; misses %llu; partial frames %llu; layers reused/redrawn %llu/%llu; miss reasons:",
 					(unsigned long long)hits, (unsigned long long)misses,
 					(unsigned long long)partial, (unsigned long long)reused_layers,
 					(unsigned long long)redrawn_layers);
 				for (int i = 0; i < S32_VIDEO_LAYER_CACHE_MISS_COUNT; i++)
 					if (reasons[i])
-						fprintf(stderr, " %s=%llu", names[i], (unsigned long long)reasons[i]);
+						S32_LOG( " %s=%llu", names[i], (unsigned long long)reasons[i]);
 				fputc('\n', stderr);
 			}
 			{
@@ -4617,21 +4626,21 @@ static void log_pace(bool frame_made)
 				uint64_t register_writes = 0, register_changes = 0;
 				s32_video_vram_diagnostics_read_reset(words, values, writes, invalidations,
 					register_invalidations, memory_invalidations, &register_writes, &register_changes);
-				fprintf(stderr, "  changed VRAM words (word offset:value/writes):");
+				S32_LOG( "  changed VRAM words (word offset:value/writes):");
 				for (int i = 0; i < S32_VIDEO_VRAM_DIAG_TOP; i++)
-					if (writes[i]) fprintf(stderr, " %04X:%04X/%u", words[i], values[i], writes[i]);
+					if (writes[i]) S32_LOG( " %04X:%04X/%u", words[i], values[i], writes[i]);
 				fputc('\n', stderr);
-				fprintf(stderr, "  tilemap register writes coalesced at frame latch: %llu bus writes, %llu final words changed\n",
+				S32_LOG( "  tilemap register writes coalesced at frame latch: %llu bus writes, %llu final words changed\n",
 					(unsigned long long)register_writes, (unsigned long long)register_changes);
-				fprintf(stderr, "  VRAM writes invalidating layer rasters:");
+				S32_LOG( "  VRAM writes invalidating layer rasters:");
 				for (int i = 0; i < 8; i++)
-					if (invalidations[i]) fprintf(stderr, " %s=%llu", layer_names[i],
+					if (invalidations[i]) S32_LOG( " %s=%llu", layer_names[i],
 						(unsigned long long)invalidations[i]);
 				fputc('\n', stderr);
-				fprintf(stderr, "  layer invalidation sources (register/data):");
+				S32_LOG( "  layer invalidation sources (register/data):");
 				for (int i = 0; i < 8; i++)
 					if (register_invalidations[i] || memory_invalidations[i])
-						fprintf(stderr, " %s=%llu/%llu", layer_names[i],
+						S32_LOG( " %s=%llu/%llu", layer_names[i],
 							(unsigned long long)register_invalidations[i],
 							(unsigned long long)memory_invalidations[i]);
 				fputc('\n', stderr);
@@ -4639,14 +4648,14 @@ static void log_pace(bool frame_made)
 			{
 				uint64_t skipped[6] = {0};
 				s32_video_disabled_layers_read_reset(skipped);
-				fprintf(stderr, "  skipped zero-priority layer draws/frame: NBG0 %.1f, NBG1 %.1f, NBG2 %.1f, NBG3 %.1f, text %.1f, bitmap %.1f\n",
+				S32_LOG( "  skipped zero-priority layer draws/frame: NBG0 %.1f, NBG1 %.1f, NBG2 %.1f, NBG3 %.1f, text %.1f, bitmap %.1f\n",
 					skipped[0] / frames, skipped[1] / frames, skipped[2] / frames,
 					skipped[3] / frames, skipped[4] / frames, skipped[5] / frames);
 			}
 			{
 				uint64_t fast_rows = 0, total_rows = 0;
 				s32_video_mix_fast_rows_read_reset(&fast_rows, &total_rows);
-				fprintf(stderr, "  opaque sprite-free mixer rows: %llu/%llu (%.1f%%)\n",
+				S32_LOG( "  opaque sprite-free mixer rows: %llu/%llu (%.1f%%)\n",
 					(unsigned long long)fast_rows, (unsigned long long)total_rows,
 					total_rows ? 100.0 * (double)fast_rows / (double)total_rows : 0.0);
 			}
@@ -4659,7 +4668,7 @@ static void log_pace(bool frame_made)
         profile_vblank_pulses = profile_framebuffer_changes = 0;
         profile_picture_skips = 0;
         profile_present_failures = 0;
-        fprintf(stderr, "  picture policy: %u Hz target, effective period %u%s; %d Hz emulation; CPU clock 333 MHz / bus 166 MHz\n",
+        S32_LOG( "  picture policy: %u Hz target, effective period %u%s; %d Hz emulation; CPU clock 333 MHz / bus 166 MHz\n",
             (unsigned)psp_frame_pacer.presentation_rate,
             (unsigned)s32_psp_frame_pacer_effective_period(&psp_frame_pacer),
             s32_psp_frame_pacer_effective_period(&psp_frame_pacer) == 1u && psp_frame_pacer.period > 1u
@@ -4676,6 +4685,21 @@ static void log_pace(bool frame_made)
         pace_missed_deadlines = 0;
 	}
 }
+#else
+static void log_pace(bool frame_made)
+{
+	if (!frame_made)
+	{
+		pace_frame_start = SDL_GetPerformanceCounter();
+		return;
+	}
+	if (pace_frame_start)
+	{
+		const uint64_t now = SDL_GetPerformanceCounter();
+		s32_psp_frame_pacer_record_work(&psp_frame_pacer, now - pace_frame_start, SDL_GetPerformanceFrequency());
+	}
+}
+#endif
 #endif
 
 static void on_frame_done(void)
@@ -4684,10 +4708,12 @@ static void on_frame_done(void)
 	/* the first frames' stages, so a stall shows which one it was (each line is flushed) */
 	const bool boot_trace = program_frames() < 4;
 
-#define FRAME_STEP(what) do { if (boot_trace) { fprintf(stderr, "frame %llu: %s\n", \
+#define FRAME_STEP(what) do { if (boot_trace) { S32_LOG( "frame %llu: %s\n", \
 	(unsigned long long)program_frames(), what); fflush(stderr); } } while (0)
 	FRAME_STEP("done: display sample");
+#if S32_LOGGING
 	profile_display_sample();
+#endif
 	FRAME_STEP("play_frame (sound)");
 #endif
 	play_frame();
@@ -4707,6 +4733,7 @@ static void on_frame_done(void)
 		settings.bilinear = console_window_settings.bilinear;
 		settings.crt = console_window_settings.crt;
 		settings.wide = console_window_settings.wide;
+		settings.psp_filter = console_window_settings.psp_filter;
 		settings.volume = console_window_settings.volume / 5.0;
 		settings.title_music = console_window_settings.title_music;
 		settings.continues = console_window_settings.continues;
@@ -4764,7 +4791,7 @@ static int fail(const char *what, const char *detail)
 	char message[1200];
 
 	snprintf(message, sizeof(message), "%s\n%s", what, detail);
-	fprintf(stderr, "%s\n", message);
+	S32_LOG( "%s\n", message);
 	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, WINDOW_TITLE, message, NULL);
 	return 1;
 }
@@ -4855,7 +4882,7 @@ static game_data_result load_assets(const char *base, const char *saves, char *p
 			}
 			if (!pool || bytes < (size_t)atlas_w * atlas_h * 2u)
 			{
-				fprintf(stderr, "FATAL: no memory for the sprite page cache (heap top block %u KiB)\n", top_kib);
+				S32_LOG( "FATAL: no memory for the sprite page cache (heap top block %u KiB)\n", top_kib);
 				abort();
 			}
 			s32_sprite_atlas_set_pool(pool, bytes);
@@ -4895,6 +4922,7 @@ int main(int argc, char **argv)
 	(void)argv;
 #ifdef __PSP__
 	scePowerSetClockFrequency(333, 333, 166);    /* (the PSP starts homebrew at 222 MHz) */
+#if S32_LOGGING
 	{
 		/* what the game says goes to segasonic.log beside it (the PSP has no console) */
 		const char *slash = argc > 0 && argv[0] ? strrchr(argv[0], '/') : NULL;
@@ -4903,8 +4931,9 @@ int main(int argc, char **argv)
 		snprintf(log_path, sizeof(log_path), "%.*ssegasonic.log", slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
 		freopen(log_path, "w", stderr);
 		setvbuf(stderr, NULL, _IOLBF, 0);    /* (a line at a time: the log is whole when the game is stopped) */
-		fprintf(stderr, "SegaSonic: starting\n");
+		S32_LOG( "SegaSonic: starting\n");
 	}
+#endif
 #endif
 #ifdef __SWITCH__
 	romfsInit();
@@ -4912,7 +4941,7 @@ int main(int argc, char **argv)
 	   and SDL no message boxes there) */
 	mkdir(SWITCH_FOLDER, 0777);
 	freopen(SWITCH_FOLDER "/segasonic.log", "w", stderr);
-	fprintf(stderr, "SegaSonic: starting\n");
+	S32_LOG( "SegaSonic: starting\n");
 #endif
 #ifdef __ANDROID__
 	/* (what the game says goes to segasonic.log in the app's folder on the storage, Android/data/<the
@@ -4924,7 +4953,7 @@ int main(int argc, char **argv)
 		snprintf(log_path, sizeof(log_path), "%s/segasonic.log", SDL_AndroidGetExternalStoragePath());
 		freopen(log_path, "w", stderr);
 	}
-	fprintf(stderr, "SegaSonic: starting\n");
+	S32_LOG( "SegaSonic: starting\n");
 	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");    /* (back is the menus' back, actions.c, never the end) */
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");          /* (fingers are the touch controls, not the mouse) */
 	SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
@@ -4973,7 +5002,7 @@ int main(int argc, char **argv)
 	}
 #endif
 	assets = load_assets(base, saves, assets_path, sizeof(assets_path));
-	fprintf(stderr, "assets: %s (%d)\n", assets_path, (int)assets);
+	S32_LOG( "assets: %s (%d)\n", assets_path, (int)assets);
 #if !defined(__SWITCH__) && !defined(SEGASONIC_HANDHELD)
 	/* (a game device makes nothing from the ROM set: its assets come with the game, made on a computer, in
 	   the Switch's .nsp or beside a handheld's executable) */
@@ -4983,7 +5012,7 @@ int main(int argc, char **argv)
 		snprintf(assets_path, sizeof(assets_path), "%s" ASSETS_FILE, saves ? saves : "");
 		if (!first_run(base, saves, assets_path))
 		{
-			fprintf(stderr, "first run: no assets made\n");
+			S32_LOG( "first run: no assets made\n");
 #ifdef __PSP__
 			psp_gu_release_layer_raw_buffers();
 			psp_gu_release_native_textures();
@@ -5061,7 +5090,7 @@ int main(int argc, char **argv)
 	if (!texture)
 		return fail("The window could not be opened.", SDL_GetError());
 #endif
-	fprintf(stderr, "window: %d x %d\n", picture_width(), S32_VIDEO_HEIGHT);
+	S32_LOG( "window: %d x %d\n", picture_width(), S32_VIDEO_HEIGHT);
 #if defined(SEGASONIC_TOUCH) && !defined(__PSP__)
 	touch_open(renderer, base ? base : "");    /* (its letters come with the game: Android's in the APK) */
 #endif
@@ -5083,7 +5112,7 @@ int main(int argc, char **argv)
 	{
 		int audio_result = psp_audio_init();
 		if (audio_result < 0)
-			fprintf(stderr, "PSP audio channel could not be reserved: 0x%08X\n", (unsigned int)audio_result);
+			S32_LOG( "PSP audio channel could not be reserved: 0x%08X\n", (unsigned int)audio_result);
 	}
 #else
 	SDL_zero(wanted);
@@ -5109,7 +5138,9 @@ int main(int argc, char **argv)
 #endif
 	s32_video_init(TILES_ARRAY, GAME_TILES_SIZE, SPRITES_ARRAY, GAME_SPRITES_SIZE);
 #ifdef __PSP__
+#if S32_LOGGING
 	s32_video_set_profile_observer(profile_video_phase);
+#endif
 #endif
 	s32_board.frame_shown = on_frame_shown;
 	/* the video's rows on the cores beside the game's (runtime/src/workers.c): the Switch's 1 and 2, up to
@@ -5121,9 +5152,9 @@ int main(int argc, char **argv)
 #else
 	s32_workers_start(SDL_min(SDL_GetCPUCount() - 1, 3));
 #endif
-	fprintf(stderr, "video: %d threads beside the game's\n", s32_workers_count());
+	S32_LOG( "video: %d threads beside the game's\n", s32_workers_count());
 #ifdef __PSP__
-#define BOOT_STEP(what) do { fprintf(stderr, "boot: %s\n", what); fflush(stderr); } while (0)
+#define BOOT_STEP(what) do { S32_LOG( "boot: %s\n", what); fflush(stderr); } while (0)
 #else
 #define BOOT_STEP(what) ((void)0)
 #endif

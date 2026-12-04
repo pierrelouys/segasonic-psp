@@ -19,6 +19,9 @@ bool s32_psp_video_is_initialized(void);
    hardware-scaled textured quad using the old SDL fit-inside geometry. The FPS
    HUD is drawn into the small source texture, not a screen-sized CPU canvas.
    `stride_pixels` is the source row stride, not the visible width. */
+/* Output filter, 0-5: SHARP, BILINEAR, SOFT, SOFTER, SUPER, ULTRA (see video.c); takes effect on the next frame. */
+void s32_psp_video_set_filter(int filter);
+
 bool s32_psp_video_present_565(const uint16_t *pixels,
     int width, int height, int stride_pixels, int picture_width);
 /* Native mixer lifecycle: begin selects/clears the next GE framebuffer, draw submits

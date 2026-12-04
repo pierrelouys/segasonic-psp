@@ -86,21 +86,21 @@ You need the [PSPDEV toolchain](https://pspdev.github.io/), CMake, `xxd`, Python
 
 ```sh
 ./build.sh            # EBOOT.PBP and assets/ in build/bin/
-./build.sh release    # the same, packaged in SEGASONIC/
+./build.sh release    # the same, packaged in SEGASONIC_YYYYMMDD/
 ./build.sh all        # the same, then runs it through PSPLink
 ./build.sh clean
 ```
 
-CMake does the building; `build.sh` drives it. `SEGASONIC/` holds `EBOOT.PBP`, the README, LICENSE and third-party notices. It
+CMake does the building; `build.sh` drives it. `SEGASONIC_YYYYMMDD/` (at the repo root) holds `EBOOT.PBP`, the README, LICENSE and third-party notices. It
 never holds game data: copy `build/bin/assets/` beside the EBOOT yourself. The PRX is for PSPLink only and is staged in
-`dist/psplink/`, never in `SEGASONIC/`.
+the SEGASONIC_PSPLINK_YYYYMMDD folder, never in the release folder.
 
 ### PSPLink
 
 With PSPLink running on the PSP and connected over USB, `./build.sh all` (or `tools/psplink/run.sh`) stages `SegaSonic.prx`, the
-unstripped ELF and `assets/` in `dist/psplink/` (that folder is `host0:/`), starts the module and follows `segasonic.log`.
+unstripped ELF and `assets/` in the SEGASONIC_PSPLINK_YYYYMMDD folder (that folder is `host0:/`), starts the module and follows `segasonic.log`.
 `--shell` opens an interactive `pspsh` instead, which shows PSPLink's exception dump when the game crashes; resolve addresses against
-`dist/psplink/SegaSonic.elf` with `psp-addr2line -e`. On Linux, `tools/psplink/install-udev-rule.sh` installs a one-time udev rule so
+`SEGASONIC_PSPLINK_YYYYMMDD/SegaSonic.elf` with `psp-addr2line -e`. On Linux, `tools/psplink/install-udev-rule.sh` installs a one-time udev rule so
 `usbhostfs_pc` does not need sudo. On WSL2, `usbipd-win` is needed on Windows and `tools/psplink/attach-psp-wsl.ps1` attaches the PSP.
 
 ## Measuring

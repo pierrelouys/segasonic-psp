@@ -24,6 +24,7 @@ typedef struct
 	bool smooth;          /* smooth pixels (sharp bilinear), or sharp ones */
 	bool bilinear;        /* plain bilinear pixels, softer than smooth ones (over smooth) */
 	bool crt;             /* a CRT's look: scanlines and a phosphor mask over smooth pixels (over both) */
+	int psp_filter;       /* the PSP's output filter, 0-5 (PIXELS) */
 	bool wide;            /* a 16:9 picture: the stages wider (console_wide_now), the rest between bars */
 	int volume;           /* 0-10: 5 is the game's own */
 	int title_music;      /* the sound id of the song the title plays (SOUND TEST picks it) */

@@ -1102,6 +1102,73 @@ static bool set_composition_geometry(int source_width, int picture_width)
     return true;
 }
 
+/* Output filter chosen in OPTIONS > PIXELS (all GE work, no CPU resampling):
+   0 SHARP    GU_NEAREST
+   1 BILINEAR GU_LINEAR
+   2 SOFT     2 linear taps blended 50/50, a quarter texel apart
+   3 SOFTER   the same, half a texel apart
+   4 SUPER    4 linear taps on a 2x2 grid (a box filter over the output pixel's footprint)
+   5 ULTRA    9 linear taps on a 3x3 grid, the smoothest: dither melts with no moire
+   Taps are accumulated with running-average blend weights (1/2, 1/3, ... 1/n), so the result is their exact mean. */
+#define OUTPUT_FILTER_MAX 5
+static int output_filter = 1;
+
+void s32_psp_video_set_filter(int filter)
+{
+    output_filter = filter < 0 ? 0 : filter > OUTPUT_FILTER_MAX ? OUTPUT_FILTER_MAX : filter;
+}
+
+static void draw_output_quad(const s32_psp_textured_vertex *quad)
+{
+    static const float soft_offsets[4][2] = { { -0.25f, -0.25f }, { 0.25f, 0.25f }, { -0.5f, -0.5f }, { 0.5f, 0.5f } };
+    static const float grid4[4][2] = { { -0.25f, -0.25f }, { 0.25f, -0.25f }, { -0.25f, 0.25f }, { 0.25f, 0.25f } };
+    static const float grid9[9][2] = {
+        { -0.33f, -0.33f }, { 0.0f, -0.33f }, { 0.33f, -0.33f },
+        { -0.33f, 0.0f }, { 0.0f, 0.0f }, { 0.33f, 0.0f },
+        { -0.33f, 0.33f }, { 0.0f, 0.33f }, { 0.33f, 0.33f } };
+    const int mode = GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D;
+    const float (*offsets)[2] = NULL;
+    int taps = 0;
+
+    if (output_filter == 0)
+    {
+        sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+        sceGuDrawArray(GU_SPRITES, mode, 2, NULL, quad);
+        return;
+    }
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+    if (output_filter == 2) { offsets = &soft_offsets[0]; taps = 2; }
+    else if (output_filter == 3) { offsets = &soft_offsets[2]; taps = 2; }
+    else if (output_filter == 4) { offsets = grid4; taps = 4; }
+    else if (output_filter == 5) { offsets = grid9; taps = 9; }
+    s32_psp_textured_vertex *all = taps ? (s32_psp_textured_vertex *)sceGuGetMemory(sizeof(*all) * 2u * (unsigned)taps) : NULL;
+    if (!all)
+    {
+        sceGuDrawArray(GU_SPRITES, mode, 2, NULL, quad);
+        return;
+    }
+    for (int t = 0; t < taps; t++)
+        for (int i = 0; i < 2; i++)
+        {
+            all[t * 2 + i] = quad[i];
+            all[t * 2 + i].u = quad[i].u + offsets[t][0];
+            all[t * 2 + i].v = quad[i].v + offsets[t][1];
+        }
+    sceGuDisable(GU_BLEND);
+    sceGuDrawArray(GU_SPRITES, mode, 2, NULL, all);
+    sceGuEnable(GU_BLEND);
+    for (int t = 1; t < taps; t++)
+    {
+        const unsigned src = (255u + (unsigned)t) / ((unsigned)t + 1u);
+        const unsigned fix_src = src | (src << 8) | (src << 16);
+        const unsigned dst = 255u - src;
+        const unsigned fix_dst = dst | (dst << 8) | (dst << 16);
+        sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, fix_src, fix_dst);
+        sceGuDrawArray(GU_SPRITES, mode, 2, NULL, all + t * 2);
+    }
+    sceGuDisable(GU_BLEND);
+}
+
 /* Complete the output half of a frame: sample the persistent native-resolution
    EDRAM target into the active display buffer, overlay the HUD, then queue scanout. */
 static bool submit_composition_target(void)
@@ -1141,9 +1208,7 @@ static bool submit_composition_target(void)
     vertices[1].y = (float)(composition_fit.y + composition_fit.height);
     vertices[1].z = 0.0f;
     sceGuEnable(GU_TEXTURE_2D);
-    sceGuDrawArray(GU_SPRITES,
-        GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
-        2, NULL, vertices);
+    draw_output_quad(vertices);
     draw_fps_overlay();
     sceGuDisable(GU_TEXTURE_2D);
     /* Asynchronous: the caller runs other CPU work, then completes the frame. */
@@ -1258,9 +1323,7 @@ bool s32_psp_video_present_565(const uint16_t *pixels,
     sceGuColor(GU_RGBA(255, 255, 255, 255));
     sceGuEnable(GU_TEXTURE_2D);
     sceKernelDcacheWritebackRange(vertices, (unsigned int)sizeof(vertices));
-    sceGuDrawArray(GU_SPRITES,
-        GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
-        2, NULL, vertices);
+    draw_output_quad(vertices);
     draw_fps_overlay();
     sceGuDisable(GU_TEXTURE_2D);
 

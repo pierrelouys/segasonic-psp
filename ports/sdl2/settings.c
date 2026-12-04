@@ -45,6 +45,7 @@ port_settings settings = {
 	.continues = 3.0,
 #ifdef __PSP__
 	.fm_half_rate = true,
+	.psp_filter = 1.0,
 	.wide = true,    /* the PSP's screen is 16:9: segasonic.ini is created with wide = yes */
 #endif
 };
@@ -118,6 +119,9 @@ static const entry entries[] = {
 		&settings.continues, NULL, -1.0, 9.0 },
 #endif
 #ifdef __PSP__
+	{ "video", "psp_filter",
+		"the PSP's picture filter: 0 sharp (nearest), 1 bilinear, 2 soft, 3 softer (blended taps), 4 super (4 taps), 5 ultra (9 taps) (OPTIONS' PIXELS sets it)",
+		&settings.psp_filter, NULL, 0.0, 5.0 },
 	{ "sound", "fm_half_rate",
 		"yes: the FM chips work two samples at a time, a good half of their work (the PSP has one core to spare\n"
 		"for it); no: sample by sample, as the board does (it asks about twice the PSP's time)",
