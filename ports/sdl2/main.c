@@ -4871,13 +4871,14 @@ static game_data_result load_assets(const char *base, const char *saves, char *p
 			size_t bytes = 0;
 			void *pool = NULL;
 			s32_sprite_atlas_size(&atlas_w, &atlas_h);
-			/* what is left must hold the layer textures of the busiest scene (256 KiB each, up to eight), the tilemap
-			   cache and the display list: 3 MiB */
-			if (psp_memory_sample(&free_kib, &top_kib, &used_kib) && top_kib * 1024u > 3072u * 1024u)
+			/* what is left must hold the layer textures (256 KiB each; the scenes seen leave 2.3 MiB free of the
+			   3 MiB kept), the tilemap cache and the display list: 2.25 MiB. The rest is sprite pages: the more of them
+			   stay, the fewer are read again while the game runs. */
+			if (psp_memory_sample(&free_kib, &top_kib, &used_kib) && top_kib * 1024u > 2304u * 1024u)
 			{
-				bytes = (size_t)top_kib * 1024u - 3072u * 1024u;
-				if (bytes > 2560u * 1024u)
-					bytes = 2560u * 1024u;
+				bytes = (size_t)top_kib * 1024u - 2304u * 1024u;
+				if (bytes > 3584u * 1024u)
+					bytes = 3584u * 1024u;
 				pool = malloc(bytes);
 			}
 			if (!pool || bytes < (size_t)atlas_w * atlas_h * 2u)

@@ -7,6 +7,12 @@ It runs on real hardware (PSP-1000), in widescreen by default, and is not fast e
 five-second reports, ran between 28.9 and 59.4 emulated frames/s against a target of 60: median 39.9, mean 42.7, and 73% of
 frames missed the 16.7 ms deadline. See [Where the time goes](#where-the-time-goes).
 
+![Gameplay on a PSP-1000, 55 fps](docs/img/20261203072316.png)
+![Climbing the log wall on a PSP-1000, 51 fps](docs/img/20261203072355.png)
+![The controls screen on a PSP-1000, 60 fps](docs/img/20261203093514.png)
+
+Screenshots from a real PSP-1000: gameplay (55 and 51 fps) and the controls screen (60 fps), each with the FPS counter in the corner.
+
 ## Where it comes from
 
 The game's own program has been decompiled to C ([segasonic-decomp](https://github.com/cheviman/segasonic-decomp)) and built as a

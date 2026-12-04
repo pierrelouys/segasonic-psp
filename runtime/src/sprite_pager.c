@@ -254,6 +254,8 @@ static void init_ge_atlas(void)
 	ge_half_count = pairs * 2u;
 }
 
+static void preload_hot(void);
+
 void s32_sprite_atlas_set_pool(void *memory, size_t bytes)
 {
 	uint8_t *aligned = (uint8_t *)(((uintptr_t)memory + 63u) & ~(uintptr_t)63u);
@@ -265,6 +267,7 @@ void s32_sprite_atlas_set_pool(void *memory, size_t bytes)
 		ge_pool_bytes = bytes - (size_t)(aligned - (uint8_t *)memory);
 	}
 	init_ge_atlas();
+	preload_hot();
 }
 
 static inline size_t ge_swizzled_offset(unsigned row_bytes, unsigned x_byte, unsigned y)
@@ -460,6 +463,192 @@ static void ahead_start(int32_t page)
 #endif
 }
 
+/* ---- no frame waits for a page: a page is read ahead (or on demand) in the background, and a sprite whose page is
+   not there yet is left out of the picture until it is ---- */
+
+/* What the game did with the pages is kept beside sprites.bin: the chain (page_next: the way it walks through its pages)
+   and how many frames each page (masked or opaque) was drawn in. A new run reads ahead from the first scene on, and
+   loads the pages drawn most before the game starts (preload_hot), so what is on screen all the time is never missing.
+   Written only when something new was learned, at most every half minute, and on the PSP by an asynchronous write. */
+#define NEXT_MAGIC 0x3254584eu
+#define PAGER_VANISH_FRAMES 3u      /* a sprite whose page is still being read is left out this many frames; then the frame waits for it */
+#define PAGER_PRELOAD_MIN_USE 8u    /* frames a page has to have been drawn in to be loaded at start */
+
+static char next_path[1100];
+static bool next_dirty;
+static uint32_t next_saved_serial;
+static int32_t last_hit_page = -1;
+static uint16_t *page_use;          /* by page * 2 + opaque: frames drawn in (saturating) */
+static uint32_t *page_use_serial;   /* the last frame counted */
+static struct { uint32_t since, last; } *page_miss;    /* by page: the first and the last frame (+1) it was needed and not there */
+static bool preloading;
+#ifdef __PSP__
+static SceUID next_fd = -1;
+static bool next_write_pending;
+static uint8_t *next_blob;
+#endif
+
+static size_t next_blob_size(void)
+{
+	return 12u + sizeof(int16_t) * atlas_page_count + sizeof(uint16_t) * 2u * atlas_page_count;
+}
+
+static void next_load(void)
+{
+	FILE *in;
+	const size_t size = next_blob_size();
+	uint8_t *blob;
+	uint32_t header[3];
+
+	if (!page_next || !page_use || !next_path[0] || !(in = fopen(next_path, "rb")))
+		return;
+	blob = (uint8_t *)malloc(size);
+	if (blob && fread(blob, 1, size, in) == size)
+	{
+		memcpy(header, blob, sizeof(header));
+		if (header[0] == NEXT_MAGIC && header[1] == (uint32_t)atlas_page_count && header[2] == (uint32_t)sprite_frame_count)
+		{
+			bool good = true;
+
+			for (uint32_t i = 0; i < atlas_page_count; i++)
+			{
+				int16_t next;
+
+				memcpy(&next, blob + 12u + 2u * i, sizeof(next));
+				if (next < -1 || next >= (int16_t)atlas_page_count)
+					good = false;
+			}
+			if (good)
+			{
+				memcpy(page_next, blob + 12u, sizeof(int16_t) * atlas_page_count);
+				memcpy(page_use, blob + 12u + sizeof(int16_t) * atlas_page_count, sizeof(uint16_t) * 2u * atlas_page_count);
+			}
+		}
+	}
+	free(blob);
+	fclose(in);
+}
+
+static void next_fill(uint8_t *blob)
+{
+	const uint32_t header[3] = { NEXT_MAGIC, (uint32_t)atlas_page_count, (uint32_t)sprite_frame_count };
+
+	memcpy(blob, header, sizeof(header));
+	memcpy(blob + 12u, page_next, sizeof(int16_t) * atlas_page_count);
+	memcpy(blob + 12u + sizeof(int16_t) * atlas_page_count, page_use, sizeof(uint16_t) * 2u * atlas_page_count);
+}
+
+static void next_save(void)
+{
+	const size_t size = next_blob_size();
+
+	if (!page_next || !page_use || !next_path[0])
+		return;
+#ifdef __PSP__
+	{
+		SceInt64 result = -1;
+
+		if (next_write_pending)
+		{
+			if (sceIoPollAsync(next_fd, &result) > 0)
+				return;    /* (the last one is still being written: next time) */
+			next_write_pending = false;
+		}
+		if (!next_blob)
+			next_blob = (uint8_t *)malloc(size);
+		if (!next_blob)
+			return;
+		if (next_fd < 0)
+			next_fd = sceIoOpen(next_path, PSP_O_WRONLY | PSP_O_CREAT, 0777);
+		if (next_fd < 0)
+			return;
+		next_fill(next_blob);
+		sceIoLseek(next_fd, 0, PSP_SEEK_SET);
+		if (sceIoWriteAsync(next_fd, next_blob, size) >= 0)
+		{
+			next_write_pending = true;
+			next_dirty = false;
+		}
+	}
+#else
+	{
+		uint8_t *blob = (uint8_t *)malloc(size);
+		FILE *out = blob ? fopen(next_path, "wb") : NULL;
+
+		if (out)
+		{
+			next_fill(blob);
+			fwrite(blob, 1, size, out);
+			fclose(out);
+		}
+		free(blob);
+		next_dirty = false;
+	}
+#endif
+}
+
+#ifdef __PSP__
+/* 1 when a read into this buffer has finished (or never needed to run): a poll, never a wait. 0 while it runs. */
+static bool read_done(SceUID fd, bool *pending, int32_t *page, void *buffer, size_t size)
+{
+	SceInt64 result = -1;
+
+	if (!*pending)
+		return true;
+	if (sceIoPollAsync(fd, &result) > 0)
+		return false;
+	*pending = false;
+	if (result != (SceInt64)size)
+	{
+		*page = -1;
+		return false;
+	}
+	sceKernelDcacheWritebackInvalidateRange(buffer, (unsigned int)size);    /* the DMA wrote memory behind the cache */
+	return true;
+}
+
+/* The page is in one of the read-ahead buffers, whole */
+static bool page_ready(int32_t page, size_t size)
+{
+	if (ahead_page == page)
+		return read_done(ahead_fd, &ahead_pending, &ahead_page, atlas_swizzled, size);
+	for (unsigned i = 0; i < AHEAD_EXTRA; i++)
+		if (xahead[i].page == page && xahead[i].fd >= 0)
+			return read_done(xahead[i].fd, &xahead[i].pending, &xahead[i].page, xahead[i].buffer, size);
+	return false;
+}
+
+/* A page a picture needs that is not there: queue its read (unless it is queued) and carry on without it */
+static void demand_read(int32_t page)
+{
+	if (ahead_page == page || xahead_has(page))
+		return;
+	ahead_start(page);
+	if (ahead_page == page)
+		return;
+	xahead_start(0, page);
+	if (xahead_has(page))
+		return;
+	xahead_start(1, page);
+}
+
+/* The pages the game goes to after this one, read while this one is drawn */
+static void read_ahead_from(int32_t page)
+{
+	int32_t second, third, fourth;
+
+	if (!page_next || page == last_hit_page || page_next[page] < 0)
+		return;
+	last_hit_page = page;
+	second = page_next[page];
+	third = page_next[second];
+	fourth = third >= 0 ? page_next[third] : -1;
+	ahead_start(second);
+	xahead_start(0, third);
+	xahead_start(1, fourth);
+}
+#endif
+
 static bool ge_load_page(unsigned half, uint32_t key)
 {
 	const uint16_t page = (uint16_t)(key >> 1);
@@ -489,10 +678,14 @@ static bool ge_load_page(unsigned half, uint32_t key)
 	sceKernelDcacheWritebackRange(data, (unsigned int)info->size);
 #endif
 	loads++;
-	if (page_next)
+	if (page_next && !preloading)
 	{
 		if (last_loaded >= 0 && last_loaded != (int32_t)page)
+		{
+			if (page_next[last_loaded] < 0)
+				next_dirty = true;    /* a transition never seen: worth keeping for the next run */
 			page_next[last_loaded] = (int16_t)page;
+		}
 		if (page_next[page] >= 0)
 		{
 			const int32_t second = page_next[page];
@@ -565,12 +758,40 @@ bool s32_sprite_atlas_pin(uint16_t page, bool opaque, uint32_t serial)
 
 	if (!ge_half_count || page >= atlas_page_count)
 		return false;
+	if (next_dirty && serial - next_saved_serial >= 1800u)    /* (every half minute at most, and only for news) */
+	{
+		next_saved_serial = serial;
+		next_save();
+	}
+	if (!preloading && page_use && page_use_serial[key] != serial)
+	{
+		page_use_serial[key] = serial;
+		if (page_use[key] < 65535u && !(++page_use[key] & (page_use[key] - 1u)))
+			next_dirty = true;    /* (a power of two: the ranking moved enough to keep) */
+	}
 	if (ge_page_slot[key] >= 0)
 	{
 		for (unsigned k = 0; k < units; k++)
 			ge_half_stamp[ge_page_slot[key] + k] = serial;
+#ifdef __PSP__
+		read_ahead_from((int32_t)page);
+#endif
 		return true;
 	}
+#ifdef __PSP__
+	/* not there. Unless its read has finished, ask for it and draw without this sprite for a few frames (the read
+	   goes on meanwhile and nothing is evicted for a page that is not here to take the place); a page that has been
+	   missing that long is waited for, so that nothing stays away */
+	if (!preloading && page_miss && ahead_fd >= 0 && !page_ready((int32_t)page, atlas_pages[page].size))
+	{
+		if (!page_miss[page].since || serial + 1u - page_miss[page].last > 2u)
+			page_miss[page].since = serial + 1u;    /* (a new run of misses) */
+		page_miss[page].last = serial + 1u;
+		demand_read((int32_t)page);
+		if (serial + 1u - page_miss[page].since < PAGER_VANISH_FRAMES)
+			return false;
+	}
+#endif
 	/* a half is free, or held by a page no list in flight uses; the oldest wins */
 	for (unsigned h = 0; h < ge_half_count; h += units)
 	{
@@ -622,7 +843,48 @@ bool s32_sprite_atlas_pin(uint16_t page, bool opaque, uint32_t serial)
 		ge_half_stamp[best + k] = serial;
 	}
 	ge_page_slot[key] = (int16_t)best;
+	if (page_miss)
+		page_miss[page].since = 0;
 	return true;
+}
+
+/* At start, before the game runs: the pages drawn in most frames in the earlier runs, read whole and kept */
+static void preload_hot(void)
+{
+	const uint32_t keys = 2u * (uint32_t)atlas_page_count;
+	const unsigned budget = ge_half_count * 3u / 4u;    /* (a quarter stays free for what is new) */
+	unsigned used = 0;
+	uint8_t *done;
+
+	if (!page_use || !ge_half_count || !ge_page_slot || !sprites_file)
+		return;
+	done = (uint8_t *)calloc(keys, 1);
+	if (!done)
+		return;
+	preloading = true;
+	for (;;)
+	{
+		uint32_t best = keys, most = PAGER_PRELOAD_MIN_USE - 1u;
+
+		for (uint32_t k = 0; k < keys; k++)
+			if (!done[k] && page_use[k] > most)
+			{
+				most = page_use[k];
+				best = k;
+			}
+		if (best == keys)
+			break;
+		done[best] = 1;
+		{
+			const unsigned units = atlas_pages[best >> 1].bits == 8 ? 2u : 1u;
+
+			if (used + units <= budget && s32_sprite_atlas_pin((uint16_t)(best >> 1), (best & 1u) != 0, 1u))
+				used += units;
+		}
+	}
+	preloading = false;
+	last_loaded = -1;
+	free(done);
 }
 
 const uint8_t *s32_sprite_atlas_data(uint16_t page, bool opaque)
@@ -635,6 +897,25 @@ const uint8_t *s32_sprite_atlas_data(uint16_t page, bool opaque)
 
 static void release_sprite_bundle(void)
 {
+	if (next_dirty)
+		next_save();
+#ifdef __PSP__
+	if (next_write_pending)
+	{
+		SceInt64 result;
+
+		sceIoWaitAsync(next_fd, &result);
+		next_write_pending = false;
+	}
+	if (next_fd >= 0)
+		sceIoClose(next_fd);
+	next_fd = -1;
+	free(next_blob);
+	next_blob = NULL;
+#endif
+	free(page_use); page_use = NULL;
+	free(page_use_serial); page_use_serial = NULL;
+	free(page_miss); page_miss = NULL;
 	ahead_drain();
 	xahead_drain();
 #ifdef __PSP__
@@ -746,6 +1027,15 @@ static bool open_sprite_bundle(const char *directory, FILE **file_out)
 		goto fail;
 	for (uint32_t i = 0; i < pages; i++)
 		page_next[i] = -1;
+	page_use = (uint16_t *)calloc(2u * (size_t)pages, sizeof(uint16_t));
+	page_use_serial = (uint32_t *)calloc(2u * (size_t)pages, sizeof(uint32_t));
+	page_miss = (__typeof__(page_miss))calloc(pages, sizeof(*page_miss));
+	if (!page_use || !page_use_serial || !page_miss)
+		goto fail;
+	snprintf(next_path, sizeof(next_path), "%s.next", sprites_path);
+	next_dirty = false;
+	next_saved_serial = 0;
+	last_hit_page = -1;
 #ifdef __PSP__
 	ahead_fd = sceIoOpen(sprites_path, PSP_O_RDONLY, 0777);    /* its own descriptor: the reads ahead do not share a position with the loads */
 	for (unsigned i = 0; i < AHEAD_EXTRA; i++)
@@ -759,6 +1049,7 @@ static bool open_sprite_bundle(const char *directory, FILE **file_out)
 	free(table);
 	atlas_page_count = pages;
 	sprite_frame_count = frames;
+	next_load();
 	init_ge_atlas();
 	*file_out = input;
 	return true;
