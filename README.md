@@ -1,4 +1,4 @@
-# segasonic (PSP)
+# SegaSonic PSP
 
 How much speed can be squeezed out of a PSP-1000? This repository is a testbed for that question, using the System 32 arcade
 game *SegaSonic The Hedgehog* as the workload. The game itself is not the point; the frame time is.
