@@ -19,8 +19,8 @@ jobs:
 
       - name: Tools
         run: |
-          apt-get update
-          apt-get install -y xxd python3 cmake make zip
+          # the pspdev image is Alpine-based: apk, not apt-get
+          apk add --no-cache xxd python3 cmake make zip
 
       - name: Configure
         run: |

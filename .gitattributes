@@ -1,7 +1,11 @@
-# Store text with LF; check out with the platform's line endings
-* text=auto
+# Store text with LF and check it out with LF everywhere
+* text=auto eol=lf
 
-# Windows batch files need CRLF, shell scripts need LF
+# Windows batch files need CRLF
 *.cmd text eol=crlf
 *.bat text eol=crlf
-*.sh text eol=lf
+
+# Never touch binaries
+*.png binary
+*.zip binary
+*.PBP binary
