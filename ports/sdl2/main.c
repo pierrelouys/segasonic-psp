@@ -4148,6 +4148,9 @@ static int compare_pace_ticks(const void *left, const void *right)
 /* The log on the card as it is written: a handheld is often left with its reset button */
 static void log_written(void)
 {
+#if defined(__PSP__) && !S32_LOGGING
+	return;    /* (the release has no log file: stderr is not a file, so nothing to flush or sync) */
+#endif
 	fflush(stderr);
 #if !defined(_WIN32) && !defined(__SWITCH__)
 	fsync(fileno(stderr));
